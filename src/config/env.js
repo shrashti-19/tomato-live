@@ -32,6 +32,17 @@ if (
   throw new Error('WEBHOOK_REPLAY_WINDOW_SECONDS must be an integer from 1 to 86400');
 }
 
+const riderSearchRadiusMeters = Number(
+  process.env.RIDER_SEARCH_RADIUS_METERS ?? 5000,
+);
+if (
+  !Number.isInteger(riderSearchRadiusMeters)
+  || riderSearchRadiusMeters < 1
+  || riderSearchRadiusMeters > 100000
+) {
+  throw new Error('RIDER_SEARCH_RADIUS_METERS must be an integer from 1 to 100000');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port,
@@ -41,4 +52,5 @@ export const env = {
   jwtSecret,
   paymentWebhookSecret: required('PAYMENT_WEBHOOK_SECRET'),
   webhookReplayWindowSeconds,
+  riderSearchRadiusMeters,
 };

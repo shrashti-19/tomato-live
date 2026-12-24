@@ -1,0 +1,85 @@
+import { pool } from '../../db/pool.js';
+import { env } from '../../config/env.js';
+import { AppError } from '../../shared/app-error.js';
+import {
+  findNearbyLocations,
+  storeRiderLocation,
+} from './location-store.js';
+import {
+  validateLocation,
+  validateNearbySearch,
+  validateRiderId,
+} from './validation.js';
+
+export async function updateRiderLocation(riderIdValue, actor, body) {
+  const riderId = validateRiderId(riderIdValue);
+  const { latitude, longitude } = validateLocation(body);
+
+  if (actor.role === 'rider' && actor.id !== riderId) {
+    throw new AppError(403, 'FORBIDDEN', 'Riders may update only their own location');
+  }
+
+  const result = await pool.query(
+    `UPDATE riders r
+     SET last_seen_at = NOW(), updated_at = NOW()
+     FROM users u
+     WHERE r.user_id = $1 AND u.id = r.user_id AND u.role = 'rider'
+     RETURNING r.last_seen_at`,
+    [riderId],
+  );
+  const rider = result.rows[0];
+  if (!rider) {
+    throw new AppError(404, 'RIDER_NOT_FOUND', 'Rider profile was not found');
+  }
+
+  await storeRiderLocation(riderId, longitude, latitude);
+
+  return {
+    rider_id: riderId,
+    latitude,
+    longitude,
+    last_seen_at: rider.last_seen_at,
+    online: true,
+  };
+}
+
+export async function findNearbyRiders(
+  latitude,
+  longitude,
+  radiusMeters = env.riderSearchRadiusMeters,
+) {
+  const search = validateNearbySearch(latitude, longitude, radiusMeters);
+  const locations = await findNearbyLocations(
+    search.longitude,
+    search.latitude,
+    search.radiusMeters,
+  );
+  if (locations.length === 0) {
+    return [];
+  }
+
+  const riderIds = locations.map(({ riderId }) => riderId);
+  const result = await pool.query(
+    `SELECT user_id, capacity, availability_status
+     FROM riders
+     WHERE user_id = ANY($1::uuid[])
+       AND availability_status = 'AVAILABLE'
+       AND capacity > 0`,
+    [riderIds],
+  );
+  const eligibleRiders = new Map(
+    result.rows.map((rider) => [rider.user_id, rider]),
+  );
+
+  return locations
+    .filter(({ riderId }) => eligibleRiders.has(riderId))
+    .map(({ riderId, distanceMeters }) => {
+      const rider = eligibleRiders.get(riderId);
+      return {
+        rider_id: rider.user_id,
+        capacity: rider.capacity,
+        availability_status: rider.availability_status,
+        distance_meters: Math.round(distanceMeters * 10) / 10,
+      };
+    });
+}

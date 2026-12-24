@@ -97,6 +97,24 @@ test('registration stores a bcrypt hash and returns no password hash', databaseT
   assert.equal(await bcrypt.compare('a-safe-test-password', stored.rows[0].password_hash), true);
 });
 
+test('rider registration creates an available profile with default capacity', databaseTestOptions, async () => {
+  const email = testEmail();
+  const response = await registerTestUser(email, 'rider');
+
+  assert.equal(response.status, 201);
+  const profile = await pool.query(
+    `SELECT r.capacity, r.availability_status
+     FROM riders r
+     JOIN users u ON u.id = r.user_id
+     WHERE u.email = $1`,
+    [email],
+  );
+  assert.deepEqual(profile.rows[0], {
+    capacity: 2,
+    availability_status: 'AVAILABLE',
+  });
+});
+
 test('login returns a signed JWT for valid credentials', databaseTestOptions, async () => {
   const email = testEmail();
   await registerTestUser(email);

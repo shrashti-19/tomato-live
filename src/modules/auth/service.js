@@ -10,22 +10,40 @@ const passwordRounds = 12;
 export async function register(body) {
   const input = validateRegistration(body);
   const passwordHash = await bcrypt.hash(input.password, passwordRounds);
+  const client = await pool.connect();
 
   try {
-    const result = await pool.query(
+    await client.query('BEGIN');
+    const result = await client.query(
       `INSERT INTO users (name, email, password_hash, role)
        VALUES ($1, $2, $3, $4)
        RETURNING id, name, email, role, created_at, updated_at`,
       [input.name, input.email, passwordHash, input.role],
     );
 
+    if (input.role === 'rider') {
+      await client.query(
+        'INSERT INTO riders (user_id) VALUES ($1)',
+        [result.rows[0].id],
+      );
+    }
+
+    await client.query('COMMIT');
     return result.rows[0];
   } catch (error) {
+    try {
+      await client.query('ROLLBACK');
+    } catch (rollbackError) {
+      console.error('Registration transaction rollback failed:', rollbackError.message);
+    }
+
     if (error.code === '23505' && error.constraint === 'users_email_unique_idx') {
       throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', 'An account with this email already exists');
     }
 
     throw error;
+  } finally {
+    client.release();
   }
 }
 

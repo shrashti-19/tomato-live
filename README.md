@@ -32,7 +32,7 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
    docker compose exec postgres createdb -U tomato tomato_live_test
    ```
 
-   Set `TEST_DATABASE_URL` in `.env` to that database.    Generate secrets for JWT signing and payment webhook verification, then put the results in `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`:
+   Set `TEST_DATABASE_URL` in `.env` to that database. Use Redis database 1 for test location data by setting `TEST_REDIS_URL=redis://localhost:6379/1`. Generate secrets for JWT signing and payment webhook verification, then put the results in `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`:
 
    ```powershell
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
@@ -68,7 +68,7 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
 
 Stop the local database and Redis containers with `docker compose down`. Their data is kept in a named Docker volume.
 
-Run the authentication, order, and payment integration tests against the separate test database:
+Run the authentication, order, payment, and rider integration tests against the separate test database and Redis database:
 
 ```powershell
 npm test
@@ -86,6 +86,6 @@ npm run mock:payment -- <order-id>
 
 The mock provider signs the exact webhook request bytes and sends them to the local backend. `PAYMENT_WEBHOOK_SECRET` must match the value configured by the provider.
 
-## Phase 1–4 contents
+## Phase 1–5 contents
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, JWT authentication, role authorization, order management, and mock payment webhook processing. Dispatch and rider location tracking are not implemented yet.
+The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, and Redis GEO location tracking through `POST /api/riders/:id/location`. Asynchronous order dispatch, rider offers, and live customer tracking are not implemented yet.
