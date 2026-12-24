@@ -2,7 +2,7 @@
 
 Real-time food order dispatch and rider tracking backend.
 
-## Phase 1: Local setup
+## Local setup
 
 Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux container engine running.
 
@@ -66,14 +66,16 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
 
 Stop the local database and Redis containers with `docker compose down`. Their data is kept in a named Docker volume.
 
-Run the authentication integration tests against the separate test database:
+Run the authentication and order integration tests against the separate test database:
 
 ```powershell
 npm test
 ```
 
-The test runner reads `TEST_DATABASE_URL`; it does not use `DATABASE_URL` for test records.
+The test runner reads `TEST_DATABASE_URL`; it does not use `DATABASE_URL` for test records. It applies pending migrations and removes its fixture users and orders when finished.
 
-## Phase 1 and 2 contents
+No production restaurant or menu records are seeded. Order creation requires a restaurant profile and active menu items to be provisioned in the database.
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, and JWT-based authentication with role authorization. Orders, payments, and dispatch are not implemented yet.
+## Phase 1–3 contents
+
+The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, JWT authentication, role authorization, and order management. Payments and dispatch are not implemented yet.

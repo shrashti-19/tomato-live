@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import test, { after, before } from 'node:test';
 import express from 'express';
 import bcrypt from 'bcrypt';
@@ -8,6 +7,7 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { pool } from '../src/db/pool.js';
 import { env } from '../src/config/env.js';
+import { runMigrations } from '../src/db/run-migrations.js';
 import { authenticate } from '../src/middleware/authenticate.js';
 import { authorizeRoles } from '../src/middleware/authorize-roles.js';
 import authRouter from '../src/modules/auth/routes.js';
@@ -43,9 +43,12 @@ before(async () => {
     return;
   }
 
-  const migrationUrl = new URL('../src/db/migrations/001_create_users.sql', import.meta.url);
-  const migration = await readFile(migrationUrl, 'utf8');
-  await pool.query(migration);
+  const client = await pool.connect();
+  try {
+    await runMigrations(client);
+  } finally {
+    client.release();
+  }
 });
 
 after(async () => {
