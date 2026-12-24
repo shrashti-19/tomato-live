@@ -5,11 +5,16 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js"
+    "dev": "node --watch src/server.js",
+    "db:migrate": "node scripts/migrate.js",
+    "test": "node --import ./tests/setup.js --test"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shrashti-19/tomato-live.git"
+  },
+  "engines": {
+    "node": ">=20.6"
   },
   "keywords": [],
   "author": "",
@@ -20,10 +25,15 @@
   },
   "homepage": "https://github.com/shrashti-19/tomato-live#readme",
   "dependencies": {
+    "bcrypt": "^6.0.0",
     "bullmq": "^6.9.1",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "ioredis": "^6.2.0",
+    "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2"
   }
 }

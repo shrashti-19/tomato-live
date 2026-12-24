@@ -1,10 +1,13 @@
 import express from 'express';
 import healthRouter from './routes/health.js';
+import authRouter from './modules/auth/routes.js';
+import { errorHandler } from './shared/error-handler.js';
 
 export const app = express();
 
 app.use(express.json());
 app.use('/health', healthRouter);
+app.use('/api/auth', authRouter);
 
 app.use((_request, response) => {
   response.status(404).json({
@@ -15,18 +18,4 @@ app.use((_request, response) => {
   });
 });
 
-app.use((error, _request, response, next) => {
-  console.error('Unhandled request error:', error.message);
-
-  if (response.headersSent) {
-    next(error);
-    return;
-  }
-
-  response.status(500).json({
-    error: {
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Internal server error',
-    },
-  });
-});
+app.use(errorHandler);

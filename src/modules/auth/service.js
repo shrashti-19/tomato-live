@@ -1,0 +1,65 @@
+import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
+import { pool } from '../../db/pool.js';
+import { env } from '../../config/env.js';
+import { AppError } from '../../shared/app-error.js';
+import { validateLogin, validateRegistration } from './validation.js';
+
+const passwordRounds = 12;
+
+export async function register(body) {
+  const input = validateRegistration(body);
+  const passwordHash = await bcrypt.hash(input.password, passwordRounds);
+
+  try {
+    const result = await pool.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, name, email, role, created_at, updated_at`,
+      [input.name, input.email, passwordHash, input.role],
+    );
+
+    return result.rows[0];
+  } catch (error) {
+    if (error.code === '23505' && error.constraint === 'users_email_unique_idx') {
+      throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', 'An account with this email already exists');
+    }
+
+    throw error;
+  }
+}
+
+export async function login(body) {
+  const input = validateLogin(body);
+  const result = await pool.query(
+    `SELECT id, name, email, password_hash, role, created_at, updated_at
+     FROM users
+     WHERE LOWER(email) = $1`,
+    [input.email],
+  );
+  const user = result.rows[0];
+
+  if (!user || !(await bcrypt.compare(input.password, user.password_hash))) {
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
+  }
+
+  const token = jwt.sign(
+    { role: user.role },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      expiresIn: '1h',
+      subject: user.id,
+    },
+  );
+
+  return {
+    token,
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    },
+  };
+}
