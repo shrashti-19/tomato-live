@@ -8,6 +8,7 @@ import {
   moneyToCents,
 } from './money.js';
 import { validateOrderInput, validateStatusUpdate } from './validation.js';
+import { createPendingPayment } from '../payments/mock-provider.js';
 
 const legalTransitions = {
   PLACED: ['ACCEPTED'],
@@ -258,6 +259,7 @@ export async function createOrder(customer, idempotencyKey, body) {
        VALUES ($1, $2, NULL, 'PLACED')`,
       [order.id, customer.id],
     );
+    await createPendingPayment(client, order.id, order.total);
 
     await client.query('COMMIT');
     return orderSummary(order);
@@ -350,6 +352,23 @@ export async function updateOrderStatus(orderId, actor, body) {
         'INVALID_STATUS_TRANSITION',
         `Cannot move an order from ${order.status} to ${status}`,
       );
+    }
+
+    if (status === 'ACCEPTED') {
+      const paymentResult = await client.query(
+        `SELECT status, amount
+         FROM payments
+         WHERE order_id = $1
+         FOR UPDATE`,
+        [orderId],
+      );
+      const payment = paymentResult.rows[0];
+      if (!payment || payment.status !== 'SUCCEEDED') {
+        throw new AppError(409, 'PAYMENT_REQUIRED', 'Order can be accepted only after successful payment');
+      }
+      if (moneyToCents(payment.amount, 'Payment amount') !== moneyToCents(order.total, 'Order total')) {
+        throw new AppError(409, 'PAYMENT_AMOUNT_MISMATCH', 'Payment amount does not match the order total');
+      }
     }
 
     const updated = await client.query(

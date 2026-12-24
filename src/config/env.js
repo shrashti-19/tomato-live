@@ -21,6 +21,17 @@ if (Buffer.byteLength(jwtSecret, 'utf8') < 32) {
   throw new Error('JWT_SECRET must be at least 32 bytes');
 }
 
+const webhookReplayWindowSeconds = Number(
+  process.env.WEBHOOK_REPLAY_WINDOW_SECONDS ?? 300,
+);
+if (
+  !Number.isInteger(webhookReplayWindowSeconds)
+  || webhookReplayWindowSeconds < 1
+  || webhookReplayWindowSeconds > 86400
+) {
+  throw new Error('WEBHOOK_REPLAY_WINDOW_SECONDS must be an integer from 1 to 86400');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port,
@@ -28,4 +39,6 @@ export const env = {
   redisUrl: required('REDIS_URL'),
   queueName: process.env.QUEUE_NAME?.trim() || 'tomato-live-jobs',
   jwtSecret,
+  paymentWebhookSecret: required('PAYMENT_WEBHOOK_SECRET'),
+  webhookReplayWindowSeconds,
 };

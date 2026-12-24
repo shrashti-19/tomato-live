@@ -1,108 +1,23 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
-import express from 'express';
-import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { pool } from '../src/db/pool.js';
 import { runMigrations } from '../src/db/run-migrations.js';
-import { env } from '../src/config/env.js';
-import orderRouter from '../src/modules/orders/routes.js';
-import { errorHandler } from '../src/shared/error-handler.js';
+import {
+  createOrderFixture,
+  markPaymentSucceeded,
+  orderBody,
+  placeOrder,
+  testApp,
+  tokenFor,
+  updateStatus,
+} from './helpers/order-api.js';
 
 const hasTestDatabase = Boolean(process.env.TEST_DATABASE_URL);
 const databaseTestOptions = {
   skip: hasTestDatabase ? false : 'Set TEST_DATABASE_URL to run order integration tests',
 };
-const testApp = express();
-testApp.use(express.json());
-testApp.use('/api/orders', orderRouter);
-testApp.use(errorHandler);
-
-function testEmail() {
-  return `phase3-test-${randomUUID()}@example.com`;
-}
-
-function tokenFor(user) {
-  return jwt.sign(
-    { role: user.role },
-    env.jwtSecret,
-    {
-      algorithm: 'HS256',
-      subject: user.id,
-      expiresIn: '1h',
-    },
-  );
-}
-
-async function createFixture() {
-  const customerResult = await pool.query(
-    `INSERT INTO users (name, email, password_hash, role)
-     VALUES ('Order Test Customer', $1, 'test-only-hash', 'customer')
-     RETURNING id`,
-    [testEmail()],
-  );
-  const restaurantUserResult = await pool.query(
-    `INSERT INTO users (name, email, password_hash, role)
-     VALUES ('Order Test Restaurant', $1, 'test-only-hash', 'restaurant')
-     RETURNING id`,
-    [testEmail()],
-  );
-  const adminUserResult = await pool.query(
-    `INSERT INTO users (name, email, password_hash, role)
-     VALUES ('Order Test Admin', $1, 'test-only-hash', 'admin')
-     RETURNING id`,
-    [testEmail()],
-  );
-  const customer = { id: customerResult.rows[0].id, role: 'customer' };
-  const restaurant = { id: restaurantUserResult.rows[0].id, role: 'restaurant' };
-  const admin = { id: adminUserResult.rows[0].id, role: 'admin' };
-
-  await pool.query(
-    'INSERT INTO restaurants (id) VALUES ($1)',
-    [restaurant.id],
-  );
-  const menuResult = await pool.query(
-    `INSERT INTO menu_items (restaurant_id, name, price)
-     VALUES ($1, 'Test Fixture Bowl', 10.25), ($1, 'Test Fixture Drink', 2.00)
-     RETURNING id, name, price`,
-    [restaurant.id],
-  );
-
-  return {
-    customer,
-    restaurant,
-    admin,
-    menuItems: menuResult.rows.sort((left, right) => left.name.localeCompare(right.name)),
-  };
-}
-
-function orderBody(fixture, quantity = 2) {
-  return {
-    restaurant_id: fixture.restaurant.id,
-    items: [
-      { menu_item_id: fixture.menuItems[0].id, quantity },
-      { menu_item_id: fixture.menuItems[1].id, quantity: 1 },
-    ],
-    total: quantity * 10.25 + 2,
-  };
-}
-
-async function placeOrder(fixture, key = randomUUID(), body = orderBody(fixture)) {
-  return request(testApp)
-    .post('/api/orders')
-    .set('Authorization', `Bearer ${tokenFor(fixture.customer)}`)
-    .set('Idempotency-Key', key)
-    .send(body);
-}
-
-async function updateStatus(orderId, user, status, reason) {
-  return request(testApp)
-    .post(`/api/orders/${orderId}/status`)
-    .set('Authorization', `Bearer ${tokenFor(user)}`)
-    .send({ status, reason });
-}
-
 before(async () => {
   if (!hasTestDatabase) {
     return;
@@ -120,6 +35,17 @@ after(async () => {
   try {
     if (hasTestDatabase) {
       await pool.query(
+        `DELETE FROM webhook_events
+         WHERE event_id LIKE 'phase3-test-%'
+            OR event_id LIKE 'phase4-test-%'
+            OR order_id IN (
+              SELECT id FROM orders
+              WHERE customer_id IN (SELECT id FROM users WHERE email LIKE $1)
+                 OR restaurant_id IN (SELECT id FROM users WHERE email LIKE $1)
+            )`,
+        ['phase3-test-%@example.com'],
+      );
+      await pool.query(
         `DELETE FROM orders
          WHERE customer_id IN (SELECT id FROM users WHERE email LIKE $1)
             OR restaurant_id IN (SELECT id FROM users WHERE email LIKE $1)`,
@@ -136,7 +62,7 @@ after(async () => {
 });
 
 test('creates an order with database-priced item snapshots', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const response = await placeOrder(fixture);
 
   assert.equal(response.status, 201);
@@ -155,7 +81,7 @@ test('creates an order with database-priced item snapshots', databaseTestOptions
 });
 
 test('returns the original order for duplicate idempotency keys', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const key = randomUUID();
   const [first, replay] = await Promise.all([
     placeOrder(fixture, key),
@@ -188,7 +114,7 @@ test('returns the original order for duplicate idempotency keys', databaseTestOp
 });
 
 test('retrieves order items only for an authorized customer or restaurant', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const order = await placeOrder(fixture);
   const customerRead = await request(testApp)
     .get(`/api/orders/${order.body.id}`)
@@ -216,8 +142,9 @@ test('retrieves order items only for an authorized customer or restaurant', data
 });
 
 test('allows only the legal status sequence and records every change', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const order = await placeOrder(fixture);
+  const paid = await markPaymentSucceeded(order.body);
 
   const accepted = await updateStatus(order.body.id, fixture.restaurant, 'ACCEPTED');
   const ready = await updateStatus(order.body.id, fixture.restaurant, 'READY');
@@ -228,6 +155,7 @@ test('allows only the legal status sequence and records every change', databaseT
     [accepted.status, ready.status, pickedUp.status, delivered.status],
     [200, 200, 200, 200],
   );
+  assert.equal(paid.status, 200);
   assert.equal(delivered.body.status, 'DELIVERED');
 
   const events = await pool.query(
@@ -250,7 +178,7 @@ test('allows only the legal status sequence and records every change', databaseT
 });
 
 test('rejects illegal transitions without changing order or event history', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const order = await placeOrder(fixture);
   const response = await updateStatus(order.body.id, fixture.restaurant, 'READY');
 
@@ -270,7 +198,7 @@ test('rejects illegal transitions without changing order or event history', data
 });
 
 test('applies cancellation rules for customers, restaurants, and admins', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const customerCancellable = await placeOrder(fixture);
   const customerCancelled = await updateStatus(
     customerCancellable.body.id,
@@ -282,6 +210,7 @@ test('applies cancellation rules for customers, restaurants, and admins', databa
   assert.equal(customerCancelled.body.status, 'CANCELLED');
 
   const restaurantCancellable = await placeOrder(fixture);
+  await markPaymentSucceeded(restaurantCancellable.body);
   await updateStatus(restaurantCancellable.body.id, fixture.restaurant, 'ACCEPTED');
   const customerTooLate = await updateStatus(
     restaurantCancellable.body.id,
@@ -300,6 +229,7 @@ test('applies cancellation rules for customers, restaurants, and admins', databa
   assert.equal(restaurantCancelled.status, 200);
 
   const pickedUp = await placeOrder(fixture);
+  await markPaymentSucceeded(pickedUp.body);
   await updateStatus(pickedUp.body.id, fixture.admin, 'ACCEPTED');
   await updateStatus(pickedUp.body.id, fixture.admin, 'READY');
   await updateStatus(pickedUp.body.id, fixture.admin, 'PICKED_UP');
@@ -314,7 +244,7 @@ test('applies cancellation rules for customers, restaurants, and admins', databa
 });
 
 test('requires a customer token and idempotency key to create an order', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const missingKey = await request(testApp)
     .post('/api/orders')
     .set('Authorization', `Bearer ${tokenFor(fixture.customer)}`)
@@ -336,7 +266,7 @@ test('requires a customer token and idempotency key to create an order', databas
 });
 
 test('rejects client totals that disagree with menu prices', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const key = randomUUID();
   const response = await placeOrder(fixture, key, {
     ...orderBody(fixture),
@@ -353,7 +283,7 @@ test('rejects client totals that disagree with menu prices', databaseTestOptions
 });
 
 test('rejects unknown restaurants, unavailable menu items, and invalid quantities', databaseTestOptions, async () => {
-  const fixture = await createFixture();
+  const fixture = await createOrderFixture();
   const wrongRestaurant = await placeOrder(fixture, randomUUID(), {
     ...orderBody(fixture),
     restaurant_id: randomUUID(),

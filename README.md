@@ -32,11 +32,13 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
    docker compose exec postgres createdb -U tomato tomato_live_test
    ```
 
-   Set `TEST_DATABASE_URL` in `.env` to that database. Generate a JWT secret and put the result in `JWT_SECRET`:
+   Set `TEST_DATABASE_URL` in `.env` to that database.    Generate secrets for JWT signing and payment webhook verification, then put the results in `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`:
 
    ```powershell
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
+
+   Configure the required deployment webhook secret in the hosting provider's environment settings; do not commit it to the repository.
 
 5. Apply database migrations:
 
@@ -66,7 +68,7 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
 
 Stop the local database and Redis containers with `docker compose down`. Their data is kept in a named Docker volume.
 
-Run the authentication and order integration tests against the separate test database:
+Run the authentication, order, and payment integration tests against the separate test database:
 
 ```powershell
 npm test
@@ -74,8 +76,16 @@ npm test
 
 The test runner reads `TEST_DATABASE_URL`; it does not use `DATABASE_URL` for test records. It applies pending migrations and removes its fixture users and orders when finished.
 
-No production restaurant or menu records are seeded. Order creation requires a restaurant profile and active menu items to be provisioned in the database.
+No production restaurant or menu records are seeded. Order creation requires a restaurant profile and active menu items to be provisioned in the database. Newly created orders receive a mock pending payment; a restaurant cannot accept an order until a valid payment-success webhook is processed.
 
-## Phase 1–3 contents
+To simulate a successful payment for a pending order while the backend is running, use:
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, JWT authentication, role authorization, and order management. Payments and dispatch are not implemented yet.
+```powershell
+npm run mock:payment -- <order-id>
+```
+
+The mock provider signs the exact webhook request bytes and sends them to the local backend. `PAYMENT_WEBHOOK_SECRET` must match the value configured by the provider.
+
+## Phase 1–4 contents
+
+The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, JWT authentication, role authorization, order management, and mock payment webhook processing. Dispatch and rider location tracking are not implemented yet.

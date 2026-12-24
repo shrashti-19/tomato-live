@@ -16,6 +16,16 @@ export function errorHandler(error, _request, response, next) {
     return;
   }
 
+  if (error.type === 'entity.too.large') {
+    response.status(413).json({
+      error: {
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request body exceeds the allowed size',
+      },
+    });
+    return;
+  }
+
   if (error instanceof AppError) {
     response.status(error.status).json({
       error: {
