@@ -25,6 +25,7 @@ export const openApiSpec = {
   servers: [{ url: '/', description: 'Current Tomato Live server' }],
   tags: [
     { name: 'Authentication' },
+    { name: 'Restaurants' },
     { name: 'Orders' },
     { name: 'Riders' },
     { name: 'Payments' },
@@ -37,7 +38,7 @@ export const openApiSpec = {
       post: {
         tags: ['Authentication'],
         summary: 'Register a customer, restaurant, or rider account',
-        description: 'Public registration does not allow admin role creation. Rider registration creates a default rider profile. Restaurant registration creates the user account; a restaurant profile/menu must be provisioned separately.',
+        description: 'Public registration does not allow admin role creation. Rider registration creates a default rider profile. Restaurant registration creates its restaurant profile in the same transaction. The new profile has no location until provisioned.',
         requestBody: {
           required: true,
           content: {
@@ -84,6 +85,110 @@ export const openApiSpec = {
           },
           400: errorResponse,
           401: errorResponse,
+        },
+      },
+    },
+    '/api/restaurants/{id}/menu': {
+      post: {
+        tags: ['Restaurants'],
+        summary: 'Create a menu item',
+        description: 'The owning restaurant or an admin. `is_active` is optional and defaults to true. Prices must be positive and have at most two decimal places.',
+        security: bearerSecurity,
+        parameters: [{ $ref: '#/components/parameters/RestaurantId' }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/CreateMenuItemRequest' },
+              example: { name: 'Tomato Pasta', price: 8.75, is_active: true },
+            },
+          },
+        },
+        responses: {
+          201: {
+            description: 'Created menu item',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/MenuItem' } },
+            },
+          },
+          400: errorResponse,
+          401: errorResponse,
+          403: errorResponse,
+          404: errorResponse,
+        },
+      },
+      get: {
+        tags: ['Restaurants'],
+        summary: 'List restaurant menu items',
+        description: 'The owning restaurant or an admin. Includes active and inactive items; inactive items are not orderable.',
+        security: bearerSecurity,
+        parameters: [{ $ref: '#/components/parameters/RestaurantId' }],
+        responses: {
+          200: {
+            description: 'Menu items ordered by creation time',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/MenuItemsResponse' } },
+            },
+          },
+          400: errorResponse,
+          401: errorResponse,
+          403: errorResponse,
+          404: errorResponse,
+        },
+      },
+    },
+    '/api/restaurants/{id}/menu/{itemId}': {
+      patch: {
+        tags: ['Restaurants'],
+        summary: 'Update a menu item',
+        description: 'The owning restaurant or an admin. Supply at least one of `name`, `price`, or `is_active`. Existing order item name and price snapshots do not change.',
+        security: bearerSecurity,
+        parameters: [
+          { $ref: '#/components/parameters/RestaurantId' },
+          { $ref: '#/components/parameters/MenuItemId' },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/UpdateMenuItemRequest' },
+              example: { price: 9.25, is_active: true },
+            },
+          },
+        },
+        responses: {
+          200: {
+            description: 'Updated menu item',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/MenuItem' } },
+            },
+          },
+          400: errorResponse,
+          401: errorResponse,
+          403: errorResponse,
+          404: errorResponse,
+        },
+      },
+      delete: {
+        tags: ['Restaurants'],
+        summary: 'Deactivate a menu item',
+        description: 'The owning restaurant or an admin. This is a soft delete that sets `is_active` to false; it never removes the row referenced by order history.',
+        security: bearerSecurity,
+        parameters: [
+          { $ref: '#/components/parameters/RestaurantId' },
+          { $ref: '#/components/parameters/MenuItemId' },
+        ],
+        responses: {
+          200: {
+            description: 'Deactivated menu item',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/MenuItem' } },
+            },
+          },
+          400: errorResponse,
+          401: errorResponse,
+          403: errorResponse,
+          404: errorResponse,
         },
       },
     },
@@ -485,6 +590,20 @@ export const openApiSpec = {
         description: 'Order UUID',
         schema: { type: 'string', format: 'uuid' },
       },
+      RestaurantId: {
+        name: 'id',
+        in: 'path',
+        required: true,
+        description: 'Restaurant user UUID; restaurant callers must match this ID, admins may manage any existing restaurant',
+        schema: { type: 'string', format: 'uuid' },
+      },
+      MenuItemId: {
+        name: 'itemId',
+        in: 'path',
+        required: true,
+        description: 'Menu item UUID belonging to the restaurant in the path',
+        schema: { type: 'string', format: 'uuid' },
+      },
       RiderId: {
         name: 'id',
         in: 'path',
@@ -570,6 +689,44 @@ export const openApiSpec = {
         properties: {
           token: { type: 'string', description: 'HS256 JWT, expires in one hour.' },
           user: { $ref: '#/components/schemas/PublicUser' },
+        },
+      },
+      CreateMenuItemRequest: {
+        type: 'object',
+        required: ['name', 'price'],
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 120 },
+          price: { type: 'number', exclusiveMinimum: 0, multipleOf: 0.01, description: 'Positive amount with at most two decimal places.' },
+          is_active: { type: 'boolean', default: true },
+        },
+      },
+      UpdateMenuItemRequest: {
+        type: 'object',
+        minProperties: 1,
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 120 },
+          price: { type: 'number', exclusiveMinimum: 0, multipleOf: 0.01, description: 'Positive amount with at most two decimal places.' },
+          is_active: { type: 'boolean' },
+        },
+      },
+      MenuItem: {
+        type: 'object',
+        required: ['id', 'restaurant_id', 'name', 'price', 'is_active', 'created_at', 'updated_at'],
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          restaurant_id: { type: 'string', format: 'uuid' },
+          name: { type: 'string', maxLength: 120 },
+          price: { type: 'number', exclusiveMinimum: 0 },
+          is_active: { type: 'boolean' },
+          created_at: { type: 'string', format: 'date-time' },
+          updated_at: { type: 'string', format: 'date-time' },
+        },
+      },
+      MenuItemsResponse: {
+        type: 'object',
+        required: ['items'],
+        properties: {
+          items: { type: 'array', items: { $ref: '#/components/schemas/MenuItem' } },
         },
       },
       OrderItemRequest: {

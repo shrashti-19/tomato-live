@@ -41,6 +41,8 @@ test('OpenAPI JSON documents required APIs, authentication, and contract schemas
   assert.equal(response.body.components.securitySchemes.bearerAuth.bearerFormat, 'JWT');
 
   const requiredPaths = [
+    '/api/restaurants/{id}/menu',
+    '/api/restaurants/{id}/menu/{itemId}',
     '/api/orders',
     '/api/orders/{id}/status',
     '/api/riders/{id}/location',
@@ -72,6 +74,13 @@ test('OpenAPI JSON documents required APIs, authentication, and contract schemas
   assert.ok(response.body.paths['/api/orders/{id}/track'].get.responses[200].content['text/event-stream']);
   assert.ok(response.body.paths['/api/orders/{id}/track'].get['x-sse-events'].eta_update);
   assert.ok(response.body.components.schemas.PaymentWebhookRequest);
+  assert.ok(response.body.components.schemas.CreateMenuItemRequest);
+  assert.ok(response.body.components.schemas.UpdateMenuItemRequest);
+  assert.ok(response.body.components.schemas.MenuItem);
+  assert.deepEqual(
+    response.body.paths['/api/restaurants/{id}/menu'].get.security,
+    [{ bearerAuth: [] }],
+  );
   assert.ok(response.body.paths['/api/payments/webhook'].post.parameters.some(({ name }) => name === 'X-Signature'));
   assert.ok(response.body.components.schemas.SupportAnswer.properties.facts);
   assert.ok(response.body.components.schemas.EvalRestaurant.allOf[1].properties.menu_items);

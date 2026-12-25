@@ -42,6 +42,11 @@ export async function register(body) {
         'INSERT INTO riders (user_id) VALUES ($1)',
         [result.rows[0].id],
       );
+    } else if (input.role === 'restaurant') {
+      await client.query(
+        'INSERT INTO restaurants (id) VALUES ($1)',
+        [result.rows[0].id],
+      );
     }
 
     await client.query('COMMIT');

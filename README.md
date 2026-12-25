@@ -94,6 +94,28 @@ signatures. The `X-Signature` must be HMAC-SHA256 of the timestamp, a dot, and
 the exact raw request body bytes. Never put the webhook signing secret in the
 documentation or a client-side request.
 
+## Restaurant onboarding and menus
+
+Register with `POST /api/auth/register` and `"role":"restaurant"` to create a
+restaurant account and its profile atomically. The profile starts without
+coordinates; configure the restaurant location before expecting nearby-rider
+dispatch. Registration does not create default menu items.
+
+Use the authenticated menu API as the owning restaurant or an admin:
+
+- `POST /api/restaurants/:id/menu` creates an item from `name`, positive
+  `price`, and optional boolean `is_active` (defaults to `true`).
+- `GET /api/restaurants/:id/menu` lists active and inactive items.
+- `PATCH /api/restaurants/:id/menu/:itemId` updates one or more of `name`,
+  `price`, and `is_active`.
+- `DELETE /api/restaurants/:id/menu/:itemId` deactivates the item without
+  deleting its database row. Inactive items cannot be used in new orders.
+
+Order items retain the menu name and price captured when the order was placed,
+even if the menu entry is later changed or deactivated. The exact request,
+response, validation, and authorization contracts are available in Swagger at
+`/docs`.
+
 ## Evaluation actors
 
 The contest test hook is `POST /api/eval/actors`. It is disabled unless
@@ -158,7 +180,7 @@ The JSON report includes created and dispatched orders, assignments, unassigned 
 
 Measured local baseline on 2026-12-25 (single local app process, Docker Compose PostgreSQL 17 and Redis 7): the simulator ran twice, and both runs reported **200/200 orders created and dispatched, 200 assignments, 0 unassigned, 0 duplicate assignments, and 0 rider capacity violations**. The latest run's READY-to-assignment latency was **p50 4343.939 ms, p95 8355.70075 ms, p99 8737.41221 ms**; simulation duration was **13.414 s**. This is a local result, not a production performance guarantee. The full regression suite after Phase 9 passed **59/59 tests**.
 
-No production restaurant or menu records are seeded. Order creation requires a restaurant profile and active menu items to be provisioned in the database. Newly created orders receive a mock pending payment; a restaurant cannot accept an order until a valid payment-success webhook is processed.
+No production restaurant or menu records are seeded. Register restaurant accounts and provision active menu items through the menu API before creating orders. Newly created orders receive a mock pending payment; a restaurant cannot accept an order until a valid payment-success webhook is processed.
 
 To simulate a successful payment for a pending order while the backend is running, use:
 
