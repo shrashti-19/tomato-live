@@ -3,12 +3,20 @@ import { AppError } from '../../shared/app-error.js';
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const maxGeoLatitude = 85.05112878;
 
-export function validateRiderId(value) {
+function validateUuid(value, label) {
   if (typeof value !== 'string' || !uuidPattern.test(value)) {
-    throw new AppError(400, 'VALIDATION_ERROR', 'Rider ID must be a UUID');
+    throw new AppError(400, 'VALIDATION_ERROR', `${label} must be a UUID`);
   }
 
   return value.toLowerCase();
+}
+
+export function validateRiderId(value) {
+  return validateUuid(value, 'Rider ID');
+}
+
+export function validateOfferId(value) {
+  return validateUuid(value, 'Offer ID');
 }
 
 function validateCoordinates(latitude, longitude) {

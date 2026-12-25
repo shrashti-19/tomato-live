@@ -57,6 +57,14 @@ after(async () => {
       );
     }
   } finally {
+    if (process.env.TEST_REDIS_URL) {
+      const [{ backgroundQueue }, { redisConnection }] = await Promise.all([
+        import('../src/infrastructure/queue.js'),
+        import('../src/infrastructure/redis.js'),
+      ]);
+      await backgroundQueue.close();
+      await redisConnection.quit();
+    }
     await pool.end();
   }
 });

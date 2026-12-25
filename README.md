@@ -32,7 +32,7 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
    docker compose exec postgres createdb -U tomato tomato_live_test
    ```
 
-   Set `TEST_DATABASE_URL` in `.env` to that database. Use Redis database 1 for test location data by setting `TEST_REDIS_URL=redis://localhost:6379/1`. Generate secrets for JWT signing and payment webhook verification, then put the results in `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`:
+   Set `TEST_DATABASE_URL` in `.env` to that database. Use Redis database 1 for test location and queue data by setting `TEST_REDIS_URL=redis://localhost:6379/1`; tests use a separate BullMQ queue name. Generate secrets for JWT signing and payment webhook verification, then put the results in `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`:
 
    ```powershell
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
@@ -68,13 +68,13 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
 
 Stop the local database and Redis containers with `docker compose down`. Their data is kept in a named Docker volume.
 
-Run the authentication, order, payment, and rider integration tests against the separate test database and Redis database:
+Run the authentication, order, payment, rider, and dispatch integration tests against the separate test database and Redis database:
 
 ```powershell
 npm test
 ```
 
-The test runner reads `TEST_DATABASE_URL`; it does not use `DATABASE_URL` for test records. It applies pending migrations and removes its fixture users and orders when finished.
+The test runner reads `TEST_DATABASE_URL` and `TEST_REDIS_URL`; it does not use `DATABASE_URL` or the development Redis database for test records. It applies pending migrations and removes its fixture users, orders, offers, and queue jobs when finished.
 
 No production restaurant or menu records are seeded. Order creation requires a restaurant profile and active menu items to be provisioned in the database. Newly created orders receive a mock pending payment; a restaurant cannot accept an order until a valid payment-success webhook is processed.
 
@@ -86,6 +86,8 @@ npm run mock:payment -- <order-id>
 
 The mock provider signs the exact webhook request bytes and sends them to the local backend. `PAYMENT_WEBHOOK_SECRET` must match the value configured by the provider.
 
-## Phase 1–5 contents
+For dispatch, provision each restaurant's `latitude` and `longitude` in its `restaurants` row. Rider offers expire after 30 seconds by default; configure `DISPATCH_OFFER_TTL_SECONDS` to adjust that operational interval.
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, and Redis GEO location tracking through `POST /api/riders/:id/location`. Asynchronous order dispatch, rider offers, and live customer tracking are not implemented yet.
+## Phase 1–6 contents
+
+The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue and dispatch worker, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, Redis GEO location tracking through `POST /api/riders/:id/location`, and asynchronous READY-order dispatch with persistent rider offers. Live customer tracking is not implemented yet.

@@ -24,7 +24,7 @@ Migration `004_create_riders.sql` adds the `riders` table:
 
 Registering a rider creates an `AVAILABLE` profile with default capacity `2` in the same PostgreSQL transaction as the user account. Existing rider users are added when the migration runs. Future dispatch code can check capacity and availability; actual assigned-order counts are not implemented here.
 
-Availability and online presence mean different things. A rider can be marked `AVAILABLE` in PostgreSQL but still be offline if the Redis heartbeat expired. Nearby search requires both an active heartbeat and an `AVAILABLE` profile with positive capacity.
+Availability and online presence mean different things. A rider can be marked `AVAILABLE` in PostgreSQL but still be offline if the Redis heartbeat expired. Nearby search requires both an active heartbeat and an `AVAILABLE` profile with remaining capacity after counting active assigned orders.
 
 ## Latitude and longitude
 
@@ -39,7 +39,7 @@ Redis `GEOADD` takes coordinates in **longitude, latitude** order. The API reque
 - **GEOADD** adds or updates a member's coordinates. The rider's user ID is the member name. A later ping updates the same member, so there is only one current GEO location per rider.
 - **GEOSEARCH** finds members within a radius of a center coordinate. The nearby-rider service asks Redis to return distances and sort candidates nearest-first.
 
-The service then checks each candidate's online heartbeat in one Redis pipeline and checks its PostgreSQL profile for availability and capacity. It returns eligible rider IDs, capacity, availability, and an approximate distance in meters.
+The service then checks each candidate's online heartbeat in one Redis pipeline and checks its PostgreSQL profile for availability and remaining capacity. Phase 6 added the active assignment count used for this filter. It returns eligible rider IDs, capacity, remaining capacity, availability, and an approximate distance in meters.
 
 The configured search radius comes from `RIDER_SEARCH_RADIUS_METERS` (default `5000`, allowed range `1`–`100000`). The service can also be called with a specific radius.
 

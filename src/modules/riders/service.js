@@ -60,11 +60,20 @@ export async function findNearbyRiders(
 
   const riderIds = locations.map(({ riderId }) => riderId);
   const result = await pool.query(
-    `SELECT user_id, capacity, availability_status
-     FROM riders
-     WHERE user_id = ANY($1::uuid[])
-       AND availability_status = 'AVAILABLE'
-       AND capacity > 0`,
+    `SELECT r.user_id,
+            r.capacity,
+            r.availability_status,
+            COUNT(o.id) FILTER (
+              WHERE o.status IN ('READY', 'PICKED_UP')
+            )::int AS active_order_count
+     FROM riders r
+     LEFT JOIN orders o ON o.assigned_rider_id = r.user_id
+     WHERE r.user_id = ANY($1::uuid[])
+       AND r.availability_status = 'AVAILABLE'
+     GROUP BY r.user_id
+     HAVING COUNT(o.id) FILTER (
+       WHERE o.status IN ('READY', 'PICKED_UP')
+     ) < r.capacity`,
     [riderIds],
   );
   const eligibleRiders = new Map(
@@ -78,6 +87,7 @@ export async function findNearbyRiders(
       return {
         rider_id: rider.user_id,
         capacity: rider.capacity,
+        remaining_capacity: rider.capacity - rider.active_order_count,
         availability_status: rider.availability_status,
         distance_meters: Math.round(distanceMeters * 10) / 10,
       };

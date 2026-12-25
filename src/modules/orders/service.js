@@ -9,6 +9,10 @@ import {
 } from './money.js';
 import { validateOrderInput, validateStatusUpdate } from './validation.js';
 import { createPendingPayment } from '../payments/mock-provider.js';
+import {
+  createDispatchTask,
+  publishPendingDispatchTasks,
+} from '../dispatch/outbox.js';
 
 const legalTransitions = {
   PLACED: ['ACCEPTED'],
@@ -324,6 +328,7 @@ function authorizeTransition(order, actor, nextStatus) {
 export async function updateOrderStatus(orderId, actor, body) {
   const { status, reason } = validateStatusUpdate(body);
   const client = await pool.connect();
+  let updatedOrder;
 
   try {
     await client.query('BEGIN');
@@ -373,7 +378,9 @@ export async function updateOrderStatus(orderId, actor, body) {
 
     const updated = await client.query(
       `UPDATE orders
-       SET status = $2, updated_at = NOW()
+       SET status = $2,
+           dispatch_status = CASE WHEN $2 = 'READY' THEN 'SEARCHING' ELSE dispatch_status END,
+           updated_at = NOW()
        WHERE id = $1
        RETURNING id, status, total`,
       [orderId, status],
@@ -384,8 +391,12 @@ export async function updateOrderStatus(orderId, actor, body) {
       [orderId, actor.id, order.status, status, reason],
     );
 
+    if (status === 'READY') {
+      await createDispatchTask(client, orderId, 'DISPATCH_ORDER');
+    }
+
     await client.query('COMMIT');
-    return orderSummary(updated.rows[0]);
+    updatedOrder = updated.rows[0];
   } catch (error) {
     try {
       await client.query('ROLLBACK');
@@ -396,4 +407,9 @@ export async function updateOrderStatus(orderId, actor, body) {
   } finally {
     client.release();
   }
+
+  if (status === 'READY') {
+    await publishPendingDispatchTasks();
+  }
+  return orderSummary(updatedOrder);
 }

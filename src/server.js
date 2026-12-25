@@ -3,6 +3,11 @@ import { env } from './config/env.js';
 import { pool } from './db/pool.js';
 import { backgroundQueue } from './infrastructure/queue.js';
 import { redisConnection } from './infrastructure/redis.js';
+import { startDispatchOutboxRelay } from './modules/dispatch/outbox.js';
+import { createDispatchWorker } from './modules/dispatch/worker.js';
+
+const dispatchWorker = createDispatchWorker();
+const stopDispatchOutboxRelay = startDispatchOutboxRelay();
 
 const server = app.listen(env.port, () => {
   console.log(`Tomato Live API listening on port ${env.port}`);
@@ -24,6 +29,8 @@ async function shutdown(signal) {
     }
 
     try {
+      stopDispatchOutboxRelay();
+      await dispatchWorker.close();
       await backgroundQueue.close();
       await redisConnection.quit();
       await pool.end();

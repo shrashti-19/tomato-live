@@ -43,6 +43,17 @@ if (
   throw new Error('RIDER_SEARCH_RADIUS_METERS must be an integer from 1 to 100000');
 }
 
+const dispatchOfferTtlSeconds = Number(
+  process.env.DISPATCH_OFFER_TTL_SECONDS ?? 30,
+);
+if (
+  !Number.isInteger(dispatchOfferTtlSeconds)
+  || dispatchOfferTtlSeconds < 1
+  || dispatchOfferTtlSeconds > 1800
+) {
+  throw new Error('DISPATCH_OFFER_TTL_SECONDS must be an integer from 1 to 1800');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port,
@@ -53,4 +64,5 @@ export const env = {
   paymentWebhookSecret: required('PAYMENT_WEBHOOK_SECRET'),
   webhookReplayWindowSeconds,
   riderSearchRadiusMeters,
+  dispatchOfferTtlSeconds,
 };
