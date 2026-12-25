@@ -293,6 +293,23 @@ Restaurant marks order READY
 - Duplicate/retried queue jobs consult locked PostgreSQL state and consumed
   outbox rows. BullMQ schedules work; PostgreSQL is the source of truth for
   assignment and capacity.
+- A successful rider location update can recover one nearby `READY`,
+  unassigned `NO_RIDERS` order. The location service first uses the existing
+  nearby-rider filter to confirm that the pinging rider is online, available,
+  and below capacity. A coordinate-bounded query then considers only nearby
+  retryable orders, excluding orders with a pending offer or a prior offer to
+  that rider. The candidate is locked and rechecked; rider availability,
+  heartbeat, and capacity are checked again before changing the order back to
+  `SEARCHING` and inserting a new outbox task in the same transaction.
+- At most one order is requeued for each eligible location update. The
+  candidate query is indexed and capped at 100 rows; it does not schedule a
+  timer or automatically retry an order without a new eligible rider ping.
+  Concurrent pings serialize on the order row and the unique initial-task
+  index prevents duplicate active outbox tasks.
+- Migration `007_index_redispatch_candidates.sql` adds a coordinate index for
+  restaurants and a partial restaurant/creation index for unassigned READY
+  orders in `NO_RIDERS` state. Coordinates are prefiltered by a bounding box
+  and checked against the configured radius before enqueue.
 
 ## J. Real-time tracking
 

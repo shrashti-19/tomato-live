@@ -6,6 +6,7 @@ import {
   storeRiderLocation,
 } from './location-store.js';
 import { publishRiderLocation } from '../tracking/events.js';
+import { redispatchNearbyNoRiderOrder } from '../dispatch/redispatch.js';
 import {
   validateLocation,
   validateNearbySearch,
@@ -34,6 +35,13 @@ export async function updateRiderLocation(riderIdValue, actor, body) {
   }
 
   await storeRiderLocation(riderId, longitude, latitude);
+  const eligibleRiders = await findNearbyRiders(latitude, longitude);
+  await redispatchNearbyNoRiderOrder(
+    riderId,
+    latitude,
+    longitude,
+    eligibleRiders,
+  );
   await publishRiderLocation(
     riderId,
     latitude,

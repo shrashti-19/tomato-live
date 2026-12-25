@@ -8,7 +8,11 @@ import { backgroundQueue } from '../src/infrastructure/queue.js';
 import { redisConnection } from '../src/infrastructure/redis.js';
 import { createDispatchWorker } from '../src/modules/dispatch/worker.js';
 import { processDispatchJob } from '../src/modules/dispatch/service.js';
-import { removeRiderLocation } from '../src/modules/riders/location-store.js';
+import {
+  removeRiderLocation,
+  riderOnlineKey,
+} from '../src/modules/riders/location-store.js';
+import { findNearbyRiders } from '../src/modules/riders/service.js';
 import riderRouter from '../src/modules/riders/routes.js';
 import { errorHandler } from '../src/shared/error-handler.js';
 import {
@@ -209,6 +213,261 @@ test('orders with no eligible online rider stop in NO_RIDERS without retrying fo
     [fixture.order.id],
   );
   assert.equal(remainingTasks.rows[0].count, 0);
+});
+
+test('a later eligible rider location update redispatches a NO_RIDERS order', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  await startWorker();
+  await markOrderReady(fixture);
+
+  await waitFor(async () => {
+    const result = await pool.query(
+      'SELECT dispatch_status FROM orders WHERE id = $1',
+      [fixture.order.id],
+    );
+    return result.rows[0].dispatch_status === 'NO_RIDERS';
+  }, 'the initial no-riders result');
+
+  const riders = await createRider();
+  const location = await updateRiderLocation(
+    riders.rider.id,
+    riders.rider,
+    37.7749,
+    -122.4194,
+  );
+  assert.equal(location.status, 200);
+
+  const offer = await waitFor(async () => {
+    const response = await riderOffers(riders.rider);
+    return response.body.offers.find(({ order_id }) => order_id === fixture.order.id) ?? null;
+  }, 'an offer after the rider location update');
+  assert.equal(offer.order_id, fixture.order.id);
+
+  const order = await pool.query(
+    'SELECT dispatch_status FROM orders WHERE id = $1',
+    [fixture.order.id],
+  );
+  assert.equal(order.rows[0].dispatch_status, 'OFFERED');
+});
+
+test('repeated rider pings do not create duplicate tasks or offers for one order', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  await startWorker();
+  await markOrderReady(fixture);
+  await waitFor(async () => {
+    const result = await pool.query(
+      'SELECT dispatch_status FROM orders WHERE id = $1',
+      [fixture.order.id],
+    );
+    return result.rows[0].dispatch_status === 'NO_RIDERS';
+  }, 'the initial no-riders result');
+
+  const riders = await createRider();
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  await waitFor(async () => {
+    const result = await pool.query(
+      `SELECT id FROM rider_offers
+       WHERE order_id = $1 AND rider_id = $2`,
+      [fixture.order.id, riders.rider.id],
+    );
+    return result.rows[0] ?? null;
+  }, 'the first offer');
+
+  await Promise.all([
+    updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194),
+    updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194),
+    updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194),
+  ]);
+
+  const result = await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM rider_offers WHERE order_id = $1) AS offers,
+       (SELECT COUNT(*)::int FROM dispatch_outbox
+        WHERE order_id = $1 AND task_type = 'DISPATCH_ORDER') AS dispatch_tasks`,
+    [fixture.order.id],
+  );
+  assert.equal(result.rows[0].offers, 1);
+  assert.equal(result.rows[0].dispatch_tasks, 0);
+});
+
+test('an expired rider location is ineligible until a fresh ping refreshes it', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  const riders = await createRider();
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  await redisConnection.pexpire(riderOnlineKey(riders.rider.id), 20);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  assert.deepEqual(await findNearbyRiders(37.7749, -122.4194, 500), []);
+  await startWorker();
+  await markOrderReady(fixture);
+  await waitFor(async () => {
+    const result = await pool.query(
+      'SELECT dispatch_status FROM orders WHERE id = $1',
+      [fixture.order.id],
+    );
+    return result.rows[0].dispatch_status === 'NO_RIDERS';
+  }, 'NO_RIDERS while the rider heartbeat is expired');
+
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  const offer = await waitFor(async () => {
+    const response = await riderOffers(riders.rider);
+    return response.body.offers.find(({ order_id }) => order_id === fixture.order.id) ?? null;
+  }, 'an offer after the rider heartbeat is refreshed');
+  assert.equal(offer.order_id, fixture.order.id);
+});
+
+test('a rider location outside the search radius does not redispatch an order', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  await startWorker();
+  await markOrderReady(fixture);
+  await waitFor(async () => {
+    const result = await pool.query(
+      'SELECT dispatch_status FROM orders WHERE id = $1',
+      [fixture.order.id],
+    );
+    return result.rows[0].dispatch_status === 'NO_RIDERS';
+  }, 'the initial no-riders result');
+
+  const riders = await createRider();
+  const location = await updateRiderLocation(
+    riders.rider.id,
+    riders.rider,
+    40.7128,
+    -74.006,
+  );
+  assert.equal(location.status, 200);
+
+  const result = await pool.query(
+    `SELECT dispatch_status,
+            (SELECT COUNT(*)::int FROM rider_offers WHERE order_id = $1) AS offers,
+            (SELECT COUNT(*)::int FROM dispatch_outbox
+             WHERE order_id = $1 AND task_type = 'DISPATCH_ORDER') AS tasks
+     FROM orders WHERE id = $1`,
+    [fixture.order.id],
+  );
+  assert.equal(result.rows[0].dispatch_status, 'NO_RIDERS');
+  assert.equal(result.rows[0].offers, 0);
+  assert.equal(result.rows[0].tasks, 0);
+});
+
+test('a rider at capacity cannot trigger redispatch', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  const occupiedOrders = [await createOrder(), await createOrder()];
+  const riders = await createRider();
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  await pool.query(
+    `UPDATE orders
+     SET status = 'PICKED_UP',
+         assigned_rider_id = $1,
+         assigned_at = NOW(),
+         dispatch_status = 'ASSIGNED'
+     WHERE id = ANY($2::uuid[])`,
+    [riders.rider.id, occupiedOrders.map(({ order }) => order.id)],
+  );
+  await startWorker();
+  await markOrderReady(fixture);
+  await waitFor(async () => {
+    const result = await pool.query(
+      'SELECT dispatch_status FROM orders WHERE id = $1',
+      [fixture.order.id],
+    );
+    return result.rows[0].dispatch_status === 'NO_RIDERS';
+  }, 'NO_RIDERS while the rider is at capacity');
+
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  const order = await pool.query(
+    `SELECT dispatch_status,
+            (SELECT COUNT(*)::int FROM rider_offers WHERE order_id = $1) AS offers,
+            (SELECT COUNT(*)::int FROM dispatch_outbox
+             WHERE order_id = $1 AND task_type = 'DISPATCH_ORDER') AS tasks
+     FROM orders WHERE id = $1`,
+    [fixture.order.id],
+  );
+  assert.equal(order.rows[0].dispatch_status, 'NO_RIDERS');
+  assert.equal(order.rows[0].offers, 0);
+  assert.equal(order.rows[0].tasks, 0);
+});
+
+test('an assigned order is not redispatched by later rider pings', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  const riders = await createRider();
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  await startWorker();
+  await markOrderReady(fixture);
+
+  const offer = await waitFor(async () => {
+    const response = await riderOffers(riders.rider);
+    return response.body.offers.find(({ order_id }) => order_id === fixture.order.id) ?? null;
+  }, 'the order offer');
+  assert.equal((await respondToOffer(riders.rider, offer.offer_id)).status, 200);
+
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194);
+  const result = await pool.query(
+    `SELECT o.assigned_rider_id,
+            (SELECT COUNT(*)::int FROM rider_offers WHERE order_id = o.id) AS offers,
+            (SELECT COUNT(*)::int FROM dispatch_outbox
+             WHERE order_id = o.id AND task_type = 'DISPATCH_ORDER') AS tasks
+     FROM orders o
+     WHERE o.id = $1`,
+    [fixture.order.id],
+  );
+  assert.equal(result.rows[0].assigned_rider_id, riders.rider.id);
+  assert.equal(result.rows[0].offers, 1);
+  assert.equal(result.rows[0].tasks, 0);
+});
+
+test('concurrent eligible rider pings preserve assignment and capacity invariants', dispatchTestOptions, async () => {
+  const fixtures = [await createOrder(), await createOrder()];
+  await startWorker();
+  await Promise.all(fixtures.map((fixture) => markOrderReady(fixture)));
+  await waitFor(async () => {
+    const result = await pool.query(
+      `SELECT COUNT(*)::int AS count
+       FROM orders
+       WHERE id = ANY($1::uuid[]) AND dispatch_status = 'NO_RIDERS'`,
+      [fixtures.map(({ order }) => order.id)],
+    );
+    return result.rows[0].count === fixtures.length;
+  }, 'NO_RIDERS for both orders');
+
+  const riders = await createRider();
+  await pool.query(
+    'UPDATE riders SET capacity = 1 WHERE user_id = $1',
+    [riders.rider.id],
+  );
+  const pings = await Promise.all(Array.from({ length: 5 }, () => (
+    updateRiderLocation(riders.rider.id, riders.rider, 37.7749, -122.4194)
+  )));
+  assert.ok(pings.every(({ status }) => status === 200));
+
+  const offers = await waitFor(async () => {
+    const response = await riderOffers(riders.rider);
+    return response.body.offers.length === fixtures.length
+      ? response.body.offers
+      : null;
+  }, 'offers for both orders after concurrent location pings');
+  assert.deepEqual(
+    new Set(offers.map(({ order_id }) => order_id)),
+    new Set(fixtures.map(({ order }) => order.id)),
+  );
+  const responses = await Promise.all(
+    offers.map(({ offer_id }) => respondToOffer(riders.rider, offer_id)),
+  );
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409]);
+
+  const result = await pool.query(
+    `SELECT
+       (SELECT COUNT(*)::int FROM orders
+        WHERE id = ANY($1::uuid[]) AND assigned_rider_id = $2) AS assignments,
+       (SELECT COUNT(*)::int FROM orders
+        WHERE assigned_rider_id = $2 AND status IN ('READY', 'PICKED_UP')) AS active_orders,
+       (SELECT COUNT(*)::int FROM rider_offers
+        WHERE order_id = ANY($1::uuid[])) AS offers`,
+    [fixtures.map(({ order }) => order.id), riders.rider.id],
+  );
+  assert.equal(result.rows[0].assignments, 1);
+  assert.equal(result.rows[0].active_orders, 1);
+  assert.equal(result.rows[0].offers, 2);
 });
 
 test('restaurant dispatch coordinates must be supplied as a valid pair', dispatchTestOptions, async () => {

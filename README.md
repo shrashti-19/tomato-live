@@ -21,6 +21,8 @@ flows, operational trade-offs, and detailed limitations.
   `last_seen_at` updates.
 - BullMQ dispatch jobs published through a PostgreSQL transactional outbox;
   offers expire and retry with row-locked assignment/capacity checks.
+- A fresh eligible rider location ping can safely requeue one nearby
+  unassigned order previously marked `NO_RIDERS`.
 - Customer order tracking over SSE with Redis Pub/Sub and an approximate
   rider-to-restaurant ETA.
 - Backend-grounded support answers with optional AI intent classification.
