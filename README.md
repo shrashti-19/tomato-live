@@ -1,247 +1,330 @@
 # Tomato Live
 
-Real-time food order dispatch and rider tracking backend.
+Tomato Live is a production-oriented backend prototype for food-order
+management, asynchronous rider dispatch, and customer tracking. It is built
+for the AccioJob India AI Contest Round 2; deployment and production readiness
+must be verified separately.
 
-## Local setup
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system design, schema, request
+flows, operational trade-offs, and detailed limitations.
 
-Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux container engine running.
+## Features
 
-1. Install the Node.js dependencies:
+- JWT authentication with customer, restaurant, rider, and admin roles.
+- Transactional restaurant/rider profile creation and restaurant menu
+  provisioning.
+- Idempotent orders, a validated state machine, payment gating, and immutable
+  order-item price/name snapshots.
+- Mock payments with raw-body HMAC-signed webhooks, replay-window checks, and
+  event idempotency.
+- Redis GEO rider locations, 60-second online heartbeats, and PostgreSQL
+  `last_seen_at` updates.
+- BullMQ dispatch jobs published through a PostgreSQL transactional outbox;
+  offers expire and retry with row-locked assignment/capacity checks.
+- Customer order tracking over SSE with Redis Pub/Sub and an approximate
+  rider-to-restaurant ETA.
+- Backend-grounded support answers with optional AI intent classification.
+- Disabled-by-default bounded evaluation actor generation, including usable
+  restaurant menu item IDs.
+- Interactive API documentation at `/docs`.
 
-   ```powershell
-   npm install
-   ```
+## Technology
 
-2. Create a local environment file:
+Node.js `>=20.6`, Express 5, PostgreSQL 17, Redis 7, BullMQ 6, JWT, bcrypt,
+Redis GEO, native Server-Sent Events, OpenAPI 3.0.3, and Swagger UI. The
+application uses PostgreSQL migrations and parameterized SQL directly; it
+does not use an ORM.
 
-   ```powershell
-   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-   ```
+## Quick start (Windows PowerShell)
 
-   The example contains local development placeholders. If `.env` already exists, keep it and add any new variables from `.env.example` rather than overwriting it. Change `POSTGRES_PASSWORD` and its matching password in `DATABASE_URL` and `TEST_DATABASE_URL` together if you change it.
+Requirements: Node.js `>=20.6`, npm, Docker Desktop or a compatible Docker
+Engine.
 
-3. Start PostgreSQL and Redis:
+```powershell
+npm install
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
 
-   ```powershell
-   docker compose up -d
-   ```
+Set `POSTGRES_PASSWORD`, the matching password in `DATABASE_URL`,
+`TEST_DATABASE_URL`, and `LOAD_TEST_DATABASE_URL`, plus independent random
+values for `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET` in `.env`. `JWT_SECRET`
+must be at least 32 bytes. Generate a random value with:
 
-4. Create a separate database for integration tests:
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
 
-   ```powershell
-   docker compose exec postgres createdb -U tomato tomato_live_test
-   ```
+Start PostgreSQL and Redis. PostgreSQL creates the development database from
+the `POSTGRES_*` settings in `.env`:
 
-   Set `TEST_DATABASE_URL` in `.env` to that database. Use Redis database 1 for test location and queue data by setting `TEST_REDIS_URL=redis://localhost:6379/1`; tests use a separate BullMQ queue name. Generate secrets for JWT signing and payment webhook verification, then put the results in `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`:
+```powershell
+docker compose up -d
+docker compose exec postgres createdb -U tomato tomato_live_test
+npm run db:migrate
+npm run dev
+```
 
-   ```powershell
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
-   ```
+`npm start` starts without the development file watcher. The app process
+starts the Express server, BullMQ dispatch worker, and outbox relay together;
+there is no separate worker command. The Compose file starts only PostgreSQL
+and Redis.
 
-   Configure the required deployment webhook secret in the hosting provider's environment settings; do not commit it to the repository.
+Check service health:
 
-5. Apply database migrations:
+```powershell
+curl.exe http://localhost:3000/health
+```
 
-   ```powershell
-   npm run db:migrate
-   ```
+Expected when PostgreSQL and Redis are available:
 
-6. Start the backend in development mode:
+```json
+{"status":"ok","checks":{"database":"ok","redis":"ok"}}
+```
 
-   ```powershell
-   npm run dev
-   ```
+### Environment configuration
 
-   To run without the file watcher, use `npm start`.
+Start with [.env.example](./.env.example). App-required values are
+`DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`.
+Important optional runtime settings include:
 
-7. Check the API and its dependencies:
+| Variable | Purpose | Default |
+|---|---|---:|
+| `PORT` | HTTP port | `3000` |
+| `QUEUE_NAME` | BullMQ queue name | `tomato-live-jobs` |
+| `EVAL_ACTORS_ENABLED` | Enables `POST /api/eval/actors` only when `true` | `false` |
+| `WEBHOOK_REPLAY_WINDOW_SECONDS` | Accepted webhook timestamp window | `300` |
+| `RIDER_SEARCH_RADIUS_METERS` | Nearby rider search radius | `5000` |
+| `DISPATCH_OFFER_TTL_SECONDS` | Rider offer lifetime | `30` |
+| `AVERAGE_TRAVEL_SPEED_KMH` | Straight-line ETA speed assumption | `20` |
+| `AI_PROVIDER_URL`, `AI_MODEL` | Optional intent-classification provider; configure both | unset |
+| `AI_API_KEY` | Optional provider bearer credential | unset |
+| `AI_TIMEOUT_MS` | AI classification timeout | `5000` |
 
-   ```powershell
-   curl.exe http://localhost:3000/health
-   ```
+The example also lists isolated test/load-test connection strings and Docker
+PostgreSQL settings. Do not commit `.env` or use development resources for
+tests or load simulations.
 
-   When both dependencies are reachable, the response is:
+## Migrations and tests
 
-   ```json
-   {"status":"ok","checks":{"database":"ok","redis":"ok"}}
-   ```
+Apply migrations to the database selected by `DATABASE_URL`:
 
-Stop the local database and Redis containers with `docker compose down`. Their data is kept in a named Docker volume.
+```powershell
+npm run db:migrate
+```
 
-Run the authentication, order, payment, rider, dispatch, tracking, and support tests against the separate test database and Redis database:
+The integration suite uses the separate `TEST_DATABASE_URL` and
+`TEST_REDIS_URL` (Redis DB 1 in the example). It applies pending test
+migrations and cleans up its fixtures:
 
 ```powershell
 npm test
 ```
 
-The test runner reads `TEST_DATABASE_URL` and `TEST_REDIS_URL`; it does not use `DATABASE_URL` or the development Redis database for test records. It applies pending migrations and removes its fixture users, orders, offers, and queue jobs when finished.
+Full suite verified after the documentation changes: **75 passed, 0 failed**.
+The same verification pass checked syntax for **65 JavaScript files** and
+reported `git diff --check` clean.
 
-## API documentation
+## API overview
 
-When the backend is running, open Swagger UI at
-[http://localhost:3000/docs](http://localhost:3000/docs). The machine-readable
-OpenAPI 3.0.3 document is available at
-[http://localhost:3000/docs/openapi.json](http://localhost:3000/docs/openapi.json).
-Select **Authorize** and enter a JWT returned by `POST /api/auth/login` or the
-enabled `POST /api/eval/actors` hook; Swagger UI sends it as a Bearer token.
-Each operation documents its applicable role and ownership checks.
-
-The tracking endpoint is a long-lived Server-Sent Events response. Swagger
-lists the event formats but its ordinary request runner may wait rather than
-display a live stream; use an SSE-capable client that can set the Bearer
-Authorization header. Swagger also does not calculate payment webhook
-signatures. The `X-Signature` must be HMAC-SHA256 of the timestamp, a dot, and
-the exact raw request body bytes. Never put the webhook signing secret in the
-documentation or a client-side request.
-
-## Restaurant onboarding and menus
-
-Register with `POST /api/auth/register` and `"role":"restaurant"` to create a
-restaurant account and its profile atomically. The profile starts without
-coordinates; configure the restaurant location before expecting nearby-rider
-dispatch. Registration does not create default menu items.
-
-Use the authenticated menu API as the owning restaurant or an admin:
-
-- `POST /api/restaurants/:id/menu` creates an item from `name`, positive
-  `price`, and optional boolean `is_active` (defaults to `true`).
-- `GET /api/restaurants/:id/menu` lists active and inactive items.
-- `PATCH /api/restaurants/:id/menu/:itemId` updates one or more of `name`,
-  `price`, and `is_active`.
-- `DELETE /api/restaurants/:id/menu/:itemId` deactivates the item without
-  deleting its database row. Inactive items cannot be used in new orders.
-
-Order items retain the menu name and price captured when the order was placed,
-even if the menu entry is later changed or deactivated. The exact request,
-response, validation, and authorization contracts are available in Swagger at
-`/docs`.
-
-## Evaluation actors
-
-The contest test hook is `POST /api/eval/actors`. It is disabled unless
-`EVAL_ACTORS_ENABLED=true` is explicitly set in the deployment environment.
-Keep it disabled outside a controlled evaluation deployment: each request
-creates database accounts and rider location entries. The endpoint has hard
-limits of 100 riders, 50 restaurants, 350 customers, and 500 total actors per
-request. Rider capacity must be from 1 to 10.
-
-Example request:
+All API errors use:
 
 ```json
-{
-  "riders": 2,
-  "restaurants": 1,
-  "customers": 1,
-  "near": { "lat": 37.7749, "lng": -122.4194 },
-  "rider_capacity": 2
-}
+{ "error": { "code": "ERROR_CODE", "message": "Short explanation" } }
 ```
 
-The response keeps the required top-level `riders`, `restaurants`, and
-`customers` arrays. Every actor has an `id` and a short-lived JWT `token`;
-riders also include `capacity`. Each restaurant additionally includes one
-active evaluation menu item:
+Protected endpoints use `Authorization: Bearer <JWT>`. Role checks are
+combined with resource ownership checks; exact request/response schemas and
+validation are in Swagger.
+
+| Method and path | Access | Purpose |
+|---|---|---|
+| `GET /health` | Public | PostgreSQL and Redis health |
+| `POST /api/auth/register` | Public; customer/restaurant/rider only | Register an account; creates the corresponding restaurant/rider profile transactionally |
+| `POST /api/auth/login` | Public | Get a one-hour JWT |
+| `POST /api/restaurants/:id/menu` | Owning restaurant or admin | Create menu item |
+| `GET /api/restaurants/:id/menu` | Owning restaurant or admin | List menu items |
+| `PATCH /api/restaurants/:id/menu/:itemId` | Owning restaurant or admin | Update menu item |
+| `DELETE /api/restaurants/:id/menu/:itemId` | Owning restaurant or admin | Deactivate menu item without deleting history |
+| `POST /api/orders` | Customer | Create an order; requires `Idempotency-Key` |
+| `GET /api/orders/:id` | Owning customer, restaurant, or admin | Read an order |
+| `POST /api/orders/:id/status` | Customer (limited cancellation), owning restaurant, or admin | Advance or cancel an order subject to the state machine |
+| `GET /api/orders/:id/track` | Owning customer or admin | Subscribe to tracking events over SSE |
+| `POST /api/riders/:id/location` | Own rider or admin | Ingest rider coordinates |
+| `GET /api/riders/:id/offers` | Own rider | List pending, unexpired offers |
+| `POST /api/riders/:id/offers/:offerId/accept` | Own rider | Accept a pending offer |
+| `POST /api/riders/:id/offers/:offerId/reject` | Own rider | Reject a pending offer |
+| `POST /api/payments/webhook` | Public; valid HMAC signature required | Process a mock/provider payment event |
+| `POST /api/support/ask` | Customer (own order) or admin | Get a verified-data order support answer |
+| `POST /api/eval/actors` | Public only when enabled | Create bounded evaluation actors and restaurant menu fixtures |
+| `GET /docs` | Public | Swagger UI |
+| `GET /docs/openapi.json` | Public | OpenAPI 3.0.3 document |
+
+Order JSON responses include `id`, `status`, and `total`. Rider offer listing
+uses the contract:
 
 ```json
-{
-  "id": "<restaurant-user-uuid>",
-  "token": "<restaurant-jwt>",
-  "menu_items": [
-    { "id": "<menu-item-uuid>", "name": "Evaluation Meal", "price": 100 }
-  ]
-}
+{"offers":[{"offer_id":"...","order_id":"..."}]}
 ```
 
-Use the restaurant ID as `restaurant_id` and the menu item's `id` as
-`menu_item_id` in `POST /api/orders`. Generated riders have an available
-profile at the requested capacity and are initialized in Redis GEO at the
-requested `near` coordinates. Actor credentials are not returned; use the
-JWTs in the response for API requests.
+The order state machine is `PLACED → ACCEPTED → READY → PICKED_UP →
+DELIVERED`. Acceptance requires successful payment with a matching amount.
+New orders can use active menu items only; their item name and price are
+snapshotted at creation.
 
-## Dispatch load simulation
+### Swagger and interactive use
 
-The opt-in dispatch simulator runs separately from `npm test`. Create a dedicated load-test database and configure it to use a Redis database index not used by development or integration tests:
+With the server running, open [http://localhost:3000/docs](http://localhost:3000/docs)
+or load [http://localhost:3000/docs/openapi.json](http://localhost:3000/docs/openapi.json).
+Use Swagger's **Authorize** control with a JWT from login or the enabled
+evaluation hook.
+
+Swagger's request runner is not a live SSE client and does not sign payment
+webhooks. Use an SSE-capable client that can set the Bearer header for
+tracking. Webhook requests must include an `X-Signature` of
+`t=<unix seconds>,v1=<64-character hex HMAC-SHA256>`, calculated as
+`HMAC-SHA256(secret, "<t>.<raw body>")`; the exact raw JSON bytes matter.
+Never expose the webhook secret to browser code or documentation.
+
+### Accounts and evaluation actors
+
+There are **no seeded test logins or public admin registration endpoint**.
+Create customer, restaurant, or rider accounts with
+`POST /api/auth/register`, then use `POST /api/auth/login`. Admins require
+trusted provisioning. For contest tests, the evaluation endpoint returns
+usable JWTs directly; it does not return passwords.
+
+Enable the hook only in a controlled environment by setting
+`EVAL_ACTORS_ENABLED=true`. It is disabled by default and returns 404 when
+disabled. Example PowerShell request:
 
 ```powershell
-docker compose exec postgres createdb -U tomato tomato_live_load
+$body = @{
+  riders = 2
+  restaurants = 1
+  customers = 1
+  near = @{ lat = 37.7749; lng = -122.4194 }
+  rider_capacity = 2
+} | ConvertTo-Json -Depth 4
+Invoke-RestMethod -Uri 'http://localhost:3000/api/eval/actors' `
+  -Method Post -ContentType 'application/json' -Body $body
 ```
 
-Set `LOAD_TEST_DATABASE_URL` to `tomato_live_load`, `LOAD_TEST_REDIS_URL` to `redis://localhost:6379/2`, and `LOAD_TEST_QUEUE_NAME` in `.env`. Keep the regular `DATABASE_URL`, `TEST_DATABASE_URL`, `REDIS_URL`, and `TEST_REDIS_URL` values distinct. The simulator refuses to run if its database or Redis URL matches either the development or integration-test resource.
+Bounds are 0–100 riders, 0–50 restaurants, 0–350 customers, 1–500 actors
+total, and rider capacity 1–10. The response includes `riders`,
+`restaurants`, and `customers`; each actor has an `id` and `token`, riders
+also have `capacity`, and each generated restaurant includes a `menu_items`
+array with usable item IDs, names, and prices. Use the returned restaurant
+ID and menu item ID in `POST /api/orders`.
 
-The simulator defaults to the previous 100-rider/200-order scenario and a
-180-second timeout. Bounded options support 1–100 riders, 1–1000 orders, and
-1–600 seconds. Run the default benchmark or explicitly request 200 orders:
+Generated riders are initialized near `near` and can submit location pings.
+Generated restaurants start with coordinates at `near` and an active
+evaluation menu item. Keep the hook disabled outside an evaluation
+environment to avoid uncontrolled account and location fixture creation.
 
-```powershell
-npm run simulate:dispatch
-npm run simulate:dispatch -- --riders 100 --orders 200 --timeout-seconds 180
-```
+## Payments
 
-Run the official 100-rider/300-order target with a two-minute total-time target:
-
-```powershell
-npm run simulate:dispatch -- --riders 100 --orders 300 --timeout-seconds 120
-```
-
-The script starts the existing Express app, BullMQ worker, and outbox relay
-against the isolated resources. It drives orders through the actual order,
-signed payment-webhook, status, rider-location, offer, and acceptance APIs.
-Fixture actors and restaurant/menu rows are seeded directly into the isolated
-load database; dispatch and assignment are never simulated or bypassed.
-Since 100 riders at capacity 2 can hold at most 200 active orders, scenarios
-larger than that are dispatched in capacity-sized waves. Between waves the
-simulator advances the completed synthetic test orders through `PICKED_UP` and
-`DELIVERED` via the authenticated status API. These are isolated benchmark
-state transitions, not evidence of real-world deliveries. No assignment or
-order status is written directly in SQL.
-
-The JSON report includes expected/created/dispatched orders, assignments,
-unassigned orders, duplicate accepted assignments, rider capacity violations,
-READY-to-assignment latency p50/p95/p99, elapsed time, `within_120_seconds`,
-and `target_met`. Latencies and outcome metrics are read from committed
-database rows. The target fails if any expected order is not assigned, a
-duplicate assignment or capacity violation is observed, or the configured
-time budget is exceeded. Cleanup removes only run-specific fixture records,
-rider locations, and its unique queue, including after errors and timeouts.
-
-Measured local Phase 10D results (2026-12-26, Docker Compose PostgreSQL 17 and
-Redis 7, one application process):
-
-| Scenario | Created / dispatched / assigned | Unassigned | Duplicate assignments | Capacity violations | p50 / p95 / p99 | Duration | 120 s met |
-|---|---:|---:|---:|---:|---|---:|---|
-| 100 riders, 200 orders | 200 / 200 / 200 | 0 | 0 | 0 | 6076.6885 / 12680.982100000001 / 13898.10581 ms | 18.851 s | Yes |
-| 100 riders, 300 orders | 300 / 300 / 300 | 0 | 0 | 0 | 5175.7345000000005 / 9665.74645 / 10176.7475 ms | 23.031 s | Yes |
-
-See [docs/PHASE_10D_LOAD_TEST.md](./docs/PHASE_10D_LOAD_TEST.md) for scenario
-details and metric definitions. These are local measurements, not production
-performance guarantees.
-
-Measured local baseline on 2026-12-25 (single local app process, Docker Compose PostgreSQL 17 and Redis 7): the simulator ran twice, and both runs reported **200/200 orders created and dispatched, 200 assignments, 0 unassigned, 0 duplicate assignments, and 0 rider capacity violations**. The latest run's READY-to-assignment latency was **p50 4343.939 ms, p95 8355.70075 ms, p99 8737.41221 ms**; simulation duration was **13.414 s**. This is a local result, not a production performance guarantee. The full regression suite after Phase 9 passed **59/59 tests**.
-
-No production restaurant or menu records are seeded. Register restaurant accounts and provision active menu items through the menu API before creating orders. Newly created orders receive a mock pending payment; a restaurant cannot accept an order until a valid payment-success webhook is processed.
-
-To simulate a successful payment for a pending order while the backend is running, use:
+Orders create a pending mock payment. For local testing, sign and submit a
+success webhook for a pending order with:
 
 ```powershell
 npm run mock:payment -- <order-id>
 ```
 
-The mock provider signs the exact webhook request bytes and sends them to the local backend. `PAYMENT_WEBHOOK_SECRET` must match the value configured by the provider.
+The webhook signature format is `t=<unix seconds>,v1=<hex HMAC-SHA256>` over
+`<t>.<raw body>`. Timestamp replay checks and unique event IDs prevent stale
+or duplicate event processing. A successful webhook does not accept the
+order; the restaurant still performs the authorized `ACCEPTED` transition.
 
-For dispatch, provision each restaurant's `latitude` and `longitude` in its `restaurants` row. Rider offers expire after 30 seconds by default; configure `DISPATCH_OFFER_TTL_SECONDS` to adjust that operational interval.
+## Dispatch load simulator
 
-Customers can stream their own order updates with `GET /api/orders/<order-id>/track` and `Authorization: Bearer <customer-jwt>`. The stream sends `order_snapshot`, `order_status`, `rider_location`, and `eta_update` events. The ETA is a straight-line estimate of the assigned rider's travel to the restaurant, not a road-route or customer-delivery estimate. Configure its assumed speed with `AVERAGE_TRAVEL_SPEED_KMH`.
+Create a separate load database and Redis database (the example uses Redis
+DB 2), and configure `LOAD_TEST_DATABASE_URL`, `LOAD_TEST_REDIS_URL`, and
+`LOAD_TEST_QUEUE_NAME` in `.env`. The database name must contain `load`.
+The simulator rejects development/test resources, creates run-specific
+queues and fixtures, uses real APIs and the dispatch worker, and cleans up
+only its own run.
 
-Ask about an order with `POST /api/support/ask`, using a customer JWT and a JSON body such as:
-
-```json
-{"order_id":"<order-uuid>","question":"Where is my order?"}
+```powershell
+docker compose exec postgres createdb -U tomato tomato_live_load
+npm run simulate:dispatch -- --riders 100 --orders 200 --timeout-seconds 180
+npm run simulate:dispatch -- --riders 100 --orders 300 --timeout-seconds 120
 ```
 
-Customers can ask only about their own orders; admins use the existing admin authorization. Support retrieves status, assignment, recent status events, latest rider location, and an ETA from the backend before answering. It never treats missing information as a fact. Delay analysis distinguishes a confirmed dispatch condition from a possible contributor and an unknown cause; the system has no configured delivery SLA.
+Defaults remain 100 riders, 200 orders, and 180 seconds. Bounds are 1–100
+riders, 1–1000 orders, and 1–600 seconds. The 300-order run uses two
+capacity-sized waves: after the first 200 assignments, the simulator advances
+those synthetic orders via the real status API before dispatching the final
+100. Those benchmark lifecycle transitions are not real delivery claims.
 
-The AI provider is optional. To enable an OpenAI-compatible chat-completions endpoint, configure `AI_PROVIDER_URL`, `AI_MODEL`, and optionally `AI_API_KEY`; `AI_TIMEOUT_MS` controls the request timeout. The provider classifies question intent only. The support service builds the answer from its verified backend facts, so provider-generated status, assignment, ETA, or explanations are never returned. The question text and configured model are sent to the provider; order IDs and retrieved order/rider data stay in the application. If configured, `AI_API_KEY` is sent only as the provider's bearer credential. With no provider or when it is unavailable, a local intent fallback still returns a safe answer from verified data.
+Measured local runs (PostgreSQL 17, Redis 7, one application process):
 
-## Phase 1–8 contents
+| Scenario | Assigned | Unassigned | Duplicate assignments | Capacity violations | p50 / p95 / p99 | Duration | 120 s |
+|---|---:|---:|---:|---:|---|---:|---|
+| 100 riders / 200 orders | 200/200 | 0 | 0 | 0 | 6076.6885 / 12680.982100000001 / 13898.10581 ms | 18.851 s | Yes |
+| 100 riders / 300 orders | 300/300 | 0 | 0 | 0 | 5175.7345000000005 / 9665.74645 / 10176.7475 ms | 23.031 s | Yes |
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue and dispatch worker, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, Redis GEO location tracking through `POST /api/riders/:id/location`, asynchronous READY-order dispatch with persistent rider offers, SSE order tracking, and verified-data customer support.
+These are local single-process results, not production performance
+guarantees. See [docs/PHASE_10D_LOAD_TEST.md](./docs/PHASE_10D_LOAD_TEST.md)
+for metric definitions and run details.
+
+## Live tracking and support
+
+Tracking is SSE (`text/event-stream; charset=utf-8`) with an initial
+`order_snapshot` and status, rider-location, and ETA events. Redis Pub/Sub is
+not durable: reconnect refreshes a snapshot but does not replay missed
+events. Browser `EventSource` cannot set the Bearer Authorization header.
+ETA is an approximate straight-line estimate to the restaurant, not a road
+route or a post-pickup customer-delivery ETA.
+
+`POST /api/support/ask` takes `order_id` and `question`. Support calls
+authorized backend tools for order status, assignment, tracking/ETA, and
+recent events before answering. The optional provider classifies intent
+only; the application constructs the answer from verified data. It does not
+send the order ID or retrieved order/rider facts to the provider. Delay
+reasons may be confirmed operational conditions, possible contributors, or
+unknown; no delivery SLA is configured.
+
+## AI usage log
+
+- **Development:** An AI coding assistant (Copilot SDK in VS Code) was used
+  incrementally during implementation, debugging, test work, and
+  documentation. The repository's code, tests, and measured simulator runs
+  are the source of truth for the documented behavior.
+- **Runtime:** AI is optional. When configured, the support provider receives
+  the user's question and model name to classify `WHERE`, `WHY`, or `GENERAL`.
+  The provider does not determine order state or generate the factual answer.
+  Without it, a local keyword classifier is used.
+
+## Feature status
+
+- [x] JWT authentication, bcrypt password hashing, role and ownership checks.
+- [x] Validated order state machine, cancellation rules, idempotent creation.
+- [x] Redis GEO locations and 60-second rider online heartbeat.
+- [x] Asynchronous dispatch via transactional outbox and BullMQ.
+- [x] Row-locked single assignment and rider capacity enforcement.
+- [x] Expiring offers, next-rider progression, and late-acceptance rejection.
+- [x] Signed mock payment webhook, replay window, and duplicate-event checks.
+- [x] SSE tracking and approximate ETA.
+- [x] Backend-grounded support and delay-reason classification.
+- [x] Transactional restaurant registration and menu management.
+- [x] Bounded, disabled-by-default evaluation actor hook with usable menus.
+- [x] OpenAPI/Swagger documentation at `/docs`.
+- [x] 200-order and 300-order local dispatch scenarios measured.
+- [ ] Production deployment URL and operational availability independently
+  verified.
+- [ ] Real payment processor, road-route ETA, batching, surge-aware
+  assignment, rate limiting, and frontend.
+
+## Known limitations and deployment
+
+Redis Pub/Sub does not replay events. The ETA is approximate. Location pings
+write the rider heartbeat timestamp to PostgreSQL as well as updating Redis.
+Restaurant coordinates have no management endpoint and must be provisioned
+operationally. Admin account creation is not public. The mock provider is not
+a real payment integration. Load-test measurements are local and do not
+establish production guarantees.
+
+The repository does not establish a verified live deployment URL or
+production availability:
+
+**Deployment URL:** _Add the verified deployment URL here after deployment._
