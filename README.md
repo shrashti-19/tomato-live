@@ -168,15 +168,53 @@ docker compose exec postgres createdb -U tomato tomato_live_load
 
 Set `LOAD_TEST_DATABASE_URL` to `tomato_live_load`, `LOAD_TEST_REDIS_URL` to `redis://localhost:6379/2`, and `LOAD_TEST_QUEUE_NAME` in `.env`. Keep the regular `DATABASE_URL`, `TEST_DATABASE_URL`, `REDIS_URL`, and `TEST_REDIS_URL` values distinct. The simulator refuses to run if its database or Redis URL matches either the development or integration-test resource.
 
-Run it with:
+The simulator defaults to the previous 100-rider/200-order scenario and a
+180-second timeout. Bounded options support 1–100 riders, 1–1000 orders, and
+1–600 seconds. Run the default benchmark or explicitly request 200 orders:
 
 ```powershell
 npm run simulate:dispatch
+npm run simulate:dispatch -- --riders 100 --orders 200 --timeout-seconds 180
 ```
 
-The script starts the app and BullMQ worker against those isolated resources. It creates 100 riders and 10 restaurant fixtures, sends rider location updates, and drives 200 orders through the real order, payment-webhook, READY, rider-offer, and offer-acceptance HTTP endpoints. Fixture accounts and restaurant/menu rows are seeded directly because the project has no actor-generation or menu-provisioning API; dispatch and assignment are not simulated or bypassed. Temporary records and the run-specific queue are cleaned up at the end.
+Run the official 100-rider/300-order target with a two-minute total-time target:
 
-The JSON report includes created and dispatched orders, assignments, unassigned orders, duplicate accepted assignments, rider capacity violations, READY-to-assignment latency percentiles, and total duration. Latency samples come from `order_events` READY timestamps and `assigned_at`. The script exits unsuccessfully if any order remains unassigned or if either assignment invariant is violated. It has a three-minute assignment window; results are printed from the measured run, not estimated.
+```powershell
+npm run simulate:dispatch -- --riders 100 --orders 300 --timeout-seconds 120
+```
+
+The script starts the existing Express app, BullMQ worker, and outbox relay
+against the isolated resources. It drives orders through the actual order,
+signed payment-webhook, status, rider-location, offer, and acceptance APIs.
+Fixture actors and restaurant/menu rows are seeded directly into the isolated
+load database; dispatch and assignment are never simulated or bypassed.
+Since 100 riders at capacity 2 can hold at most 200 active orders, scenarios
+larger than that are dispatched in capacity-sized waves. Between waves the
+simulator advances the completed synthetic test orders through `PICKED_UP` and
+`DELIVERED` via the authenticated status API. These are isolated benchmark
+state transitions, not evidence of real-world deliveries. No assignment or
+order status is written directly in SQL.
+
+The JSON report includes expected/created/dispatched orders, assignments,
+unassigned orders, duplicate accepted assignments, rider capacity violations,
+READY-to-assignment latency p50/p95/p99, elapsed time, `within_120_seconds`,
+and `target_met`. Latencies and outcome metrics are read from committed
+database rows. The target fails if any expected order is not assigned, a
+duplicate assignment or capacity violation is observed, or the configured
+time budget is exceeded. Cleanup removes only run-specific fixture records,
+rider locations, and its unique queue, including after errors and timeouts.
+
+Measured local Phase 10D results (2026-12-26, Docker Compose PostgreSQL 17 and
+Redis 7, one application process):
+
+| Scenario | Created / dispatched / assigned | Unassigned | Duplicate assignments | Capacity violations | p50 / p95 / p99 | Duration | 120 s met |
+|---|---:|---:|---:|---:|---|---:|---|
+| 100 riders, 200 orders | 200 / 200 / 200 | 0 | 0 | 0 | 6076.6885 / 12680.982100000001 / 13898.10581 ms | 18.851 s | Yes |
+| 100 riders, 300 orders | 300 / 300 / 300 | 0 | 0 | 0 | 5175.7345000000005 / 9665.74645 / 10176.7475 ms | 23.031 s | Yes |
+
+See [docs/PHASE_10D_LOAD_TEST.md](./docs/PHASE_10D_LOAD_TEST.md) for scenario
+details and metric definitions. These are local measurements, not production
+performance guarantees.
 
 Measured local baseline on 2026-12-25 (single local app process, Docker Compose PostgreSQL 17 and Redis 7): the simulator ran twice, and both runs reported **200/200 orders created and dispatched, 200 assignments, 0 unassigned, 0 duplicate assignments, and 0 rider capacity violations**. The latest run's READY-to-assignment latency was **p50 4343.939 ms, p95 8355.70075 ms, p99 8737.41221 ms**; simulation duration was **13.414 s**. This is a local result, not a production performance guarantee. The full regression suite after Phase 9 passed **59/59 tests**.
 

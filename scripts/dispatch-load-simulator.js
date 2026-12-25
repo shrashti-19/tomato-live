@@ -5,11 +5,17 @@ import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 
+const simulatorOptions = parseSimulatorOptions(process.argv.slice(2));
+if (!simulatorOptions) {
+  process.exit(0);
+}
+
 const loadDatabaseUrl = required('LOAD_TEST_DATABASE_URL');
 const loadRedisUrl = required('LOAD_TEST_REDIS_URL');
 const runId = randomUUID();
 const fixturePrefix = `phase9-${runId}`;
 const queueBase = process.env.LOAD_TEST_QUEUE_NAME?.trim() || 'tomato-live-load';
+const { orderCount, riderCount, timeoutSeconds } = simulatorOptions;
 
 assertDedicatedDatabase(loadDatabaseUrl);
 assertDedicatedRedis(loadRedisUrl);
@@ -41,16 +47,16 @@ const [
   import('../src/modules/riders/location-store.js'),
 ]);
 
-const orderCount = 200;
-const riderCount = 100;
 const restaurantCount = 10;
 const capacityPerRider = 2;
 const apiConcurrency = 25;
-const assignmentTimeoutMs = 180000;
+const assignmentTimeoutMs = timeoutSeconds * 1000;
 const baseLocation = { latitude: 37.7749, longitude: -122.4194 };
 const startedAt = Date.now();
+const simulationDeadline = startedAt + assignmentTimeoutMs;
 const riderIds = [];
 let fixtureDatabasePrepared = false;
+let loadCustomerId;
 let server;
 let dispatchWorker;
 let stopOutboxRelay;
@@ -59,6 +65,7 @@ let locationUpdateError;
 let locationUpdatePromise = null;
 let latestMetrics;
 let simulationError;
+const observedCapacityViolationRiders = new Set();
 
 function required(name) {
   const value = process.env[name]?.trim();
@@ -66,6 +73,68 @@ function required(name) {
     throw new Error(`Missing required environment variable: ${name}`);
   }
   return value;
+}
+
+function parseCount(value, name, minimum, maximum) {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) {
+    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    throw new Error(`${name} must be an integer from ${minimum} to ${maximum}`);
+  }
+  return parsed;
+}
+
+function parseSimulatorOptions(args) {
+  const optionNames = new Map([
+    ['--riders', 'riderCount'],
+    ['--orders', 'orderCount'],
+    ['--timeout-seconds', 'timeoutSeconds'],
+  ]);
+  const values = {
+    riderCount: process.env.LOAD_TEST_RIDERS ?? '100',
+    orderCount: process.env.LOAD_TEST_ORDERS ?? '200',
+    timeoutSeconds: process.env.LOAD_TEST_TIMEOUT_SECONDS ?? '180',
+  };
+
+  for (let index = 0; index < args.length; index += 1) {
+    const equalsIndex = args[index].indexOf('=');
+    const option = equalsIndex < 0 ? args[index] : args[index].slice(0, equalsIndex);
+    const inlineValue = equalsIndex < 0 ? undefined : args[index].slice(equalsIndex + 1);
+    if (option === '--help') {
+      console.log([
+        'Usage: npm run simulate:dispatch -- [options]',
+        '',
+        'Options:',
+        '  --riders <count>          1..100 (default: 100)',
+        '  --orders <count>          1..1000 (default: 200)',
+        '  --timeout-seconds <secs>  1..600 (default: 180)',
+        '',
+        'The load database and Redis database must be separately configured.',
+      ].join('\n'));
+      return null;
+    }
+
+    const key = optionNames.get(option);
+    if (!key) {
+      throw new Error(`Unknown simulator option: ${option}`);
+    }
+    const value = inlineValue ?? args[index + 1];
+    if (value === undefined || value.startsWith('--')) {
+      throw new Error(`${option} requires a value`);
+    }
+    if (inlineValue === undefined) {
+      index += 1;
+    }
+    values[key] = value;
+  }
+
+  return {
+    riderCount: parseCount(values.riderCount, 'riders', 1, 100),
+    orderCount: parseCount(values.orderCount, 'orders', 1, 1000),
+    timeoutSeconds: parseCount(values.timeoutSeconds, 'timeout-seconds', 1, 600),
+  };
 }
 
 function databaseIdentity(value) {
@@ -222,6 +291,12 @@ async function createFixtures() {
        RETURNING id`,
       ['Phase 9 Load Customer', `${fixturePrefix}-customer@example.com`, passwordHash],
     );
+    const adminResult = await client.query(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ($1, $2, $3, 'admin')
+       RETURNING id`,
+      ['Phase 9 Load Admin', `${fixturePrefix}-admin@example.com`, passwordHash],
+    );
     const restaurantEmails = Array.from(
       { length: restaurantCount },
       (_value, index) => `${fixturePrefix}-restaurant-${String(index).padStart(2, '0')}@example.com`,
@@ -300,6 +375,11 @@ async function createFixtures() {
         role: 'customer',
         token: makeToken({ id: customerResult.rows[0].id, role: 'customer' }),
       },
+      admin: {
+        id: adminResult.rows[0].id,
+        role: 'admin',
+        token: makeToken({ id: adminResult.rows[0].id, role: 'admin' }),
+      },
       restaurants,
       riders: ridersToInsert,
     };
@@ -350,12 +430,12 @@ async function createOrders(baseUrl, customer, restaurants) {
   );
 }
 
-async function payAndAcceptOrders(baseUrl, orders) {
+async function payAndAcceptOrders(baseUrl, orders, startingIndex) {
   await mapWithConcurrency(orders, apiConcurrency, (order, index) => (
     callWebhook(
       baseUrl,
       order,
-      `${fixturePrefix}-payment-${index}`,
+      `${fixturePrefix}-payment-${startingIndex + index}`,
     )
   ));
   await mapWithConcurrency(orders, apiConcurrency, (order) => (
@@ -377,6 +457,27 @@ async function readyOrders(baseUrl, orders) {
       order.restaurant,
       'POST',
       { status: 'READY' },
+    )
+  ));
+}
+
+async function completeAssignedOrders(baseUrl, admin, orders) {
+  await mapWithConcurrency(orders, apiConcurrency, (order) => (
+    callApi(
+      baseUrl,
+      `/api/orders/${order.id}/status`,
+      admin,
+      'POST',
+      { status: 'PICKED_UP' },
+    )
+  ));
+  await mapWithConcurrency(orders, apiConcurrency, (order) => (
+    callApi(
+      baseUrl,
+      `/api/orders/${order.id}/status`,
+      admin,
+      'POST',
+      { status: 'DELIVERED' },
     )
   ));
 }
@@ -420,22 +521,22 @@ async function acceptPendingOffers(baseUrl, riders, handledOfferIds) {
   return successfulAcceptances;
 }
 
-async function waitForAssignments(baseUrl, actors) {
-  const handledOfferIds = new Set();
-  const deadline = Date.now() + assignmentTimeoutMs;
+async function waitForAssignments(baseUrl, actors, orders, handledOfferIds) {
+  const orderIds = orders.map(({ id }) => id);
+  const deadline = Math.min(Date.now() + assignmentTimeoutMs, simulationDeadline);
   let assigned = 0;
-  while (Date.now() < deadline && assigned < orderCount) {
+  while (Date.now() < deadline && assigned < orders.length) {
     await acceptPendingOffers(baseUrl, actors.riders, handledOfferIds);
     const result = await pool.query(
       `SELECT COUNT(*)::int AS count
        FROM orders
        WHERE customer_id = $1
-         AND status = 'READY'
+         AND id = ANY($2::uuid[])
          AND assigned_rider_id IS NOT NULL`,
-      [actors.customer.id],
+      [actors.customer.id, orderIds],
     );
     assigned = result.rows[0].count;
-    if (assigned < orderCount) {
+    if (assigned < orders.length) {
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
   }
@@ -457,7 +558,22 @@ function percentile(sortedValues, quantile) {
     + (sortedValues[upper] - sortedValues[lower]) * fraction;
 }
 
-async function collectMetrics(customerId, durationSeconds) {
+async function collectCapacityViolationRiders(customerId) {
+  const result = await pool.query(
+    `SELECT r.user_id
+     FROM riders r
+     JOIN orders o ON o.assigned_rider_id = r.user_id
+     WHERE r.user_id = ANY($1::uuid[])
+       AND o.customer_id = $2
+       AND o.status IN ('READY', 'PICKED_UP')
+     GROUP BY r.user_id, r.capacity
+     HAVING COUNT(o.id) > r.capacity`,
+    [riderIds, customerId],
+  );
+  return result.rows.map(({ user_id }) => user_id);
+}
+
+async function collectMetrics(customerId, durationSeconds, observedCapacityViolationRiders) {
   const counts = await pool.query(
     `SELECT
        COUNT(*)::int AS orders_created,
@@ -473,7 +589,7 @@ async function collectMetrics(customerId, durationSeconds) {
          WHERE assigned_rider_id IS NOT NULL
        )::int AS successful_assignments,
        COUNT(*) FILTER (
-         WHERE status = 'READY' AND assigned_rider_id IS NULL
+         WHERE assigned_rider_id IS NULL
        )::int AS unassigned_orders
      FROM orders
      WHERE customer_id = $1`,
@@ -492,17 +608,15 @@ async function collectMetrics(customerId, durationSeconds) {
     [customerId],
   );
   const capacityViolations = await pool.query(
-    `SELECT COUNT(*)::int AS count
-     FROM (
-       SELECT r.user_id
-       FROM riders r
-       JOIN orders o ON o.assigned_rider_id = r.user_id
-       WHERE r.user_id = ANY($1::uuid[])
-         AND o.status IN ('READY', 'PICKED_UP')
-       GROUP BY r.user_id, r.capacity
-       HAVING COUNT(o.id) > r.capacity
-     ) violations`,
-    [riderIds],
+    `SELECT r.user_id
+     FROM riders r
+     JOIN orders o ON o.assigned_rider_id = r.user_id
+     WHERE r.user_id = ANY($1::uuid[])
+       AND o.customer_id = $2
+       AND o.status IN ('READY', 'PICKED_UP')
+     GROUP BY r.user_id, r.capacity
+     HAVING COUNT(o.id) > r.capacity`,
+    [riderIds, customerId],
   );
   const latencies = await pool.query(
     `SELECT EXTRACT(EPOCH FROM (o.assigned_at - ready_event.created_at)) * 1000 AS latency_ms
@@ -522,14 +636,29 @@ async function collectMetrics(customerId, durationSeconds) {
     .filter(Number.isFinite)
     .sort((left, right) => left - right);
   const metrics = counts.rows[0];
+  const capacityViolationRiderIds = new Set([
+    ...observedCapacityViolationRiders,
+    ...capacityViolations.rows.map(({ user_id }) => user_id),
+  ]);
+  const targetMet = durationSeconds <= timeoutSeconds
+    && metrics.orders_created === orderCount
+    && metrics.orders_dispatched === orderCount
+    && metrics.successful_assignments === orderCount
+    && metrics.unassigned_orders === 0
+    && duplicateAssignments.rows[0].count === 0
+    && capacityViolationRiderIds.size === 0;
 
   return {
+    orders_expected: orderCount,
+    riders: riderCount,
+    rider_capacity: capacityPerRider,
+    timeout_seconds: timeoutSeconds,
     orders_created: metrics.orders_created,
     orders_dispatched: metrics.orders_dispatched,
     successful_assignments: metrics.successful_assignments,
     unassigned_orders: metrics.unassigned_orders,
     duplicate_assignments: duplicateAssignments.rows[0].count,
-    rider_capacity_violations: capacityViolations.rows[0].count,
+    rider_capacity_violations: capacityViolationRiderIds.size,
     dispatch_latency_ms: {
       sample_size: sortedLatencies.length,
       p50: percentile(sortedLatencies, 0.5),
@@ -537,6 +666,8 @@ async function collectMetrics(customerId, durationSeconds) {
       p99: percentile(sortedLatencies, 0.99),
     },
     simulation_duration_seconds: durationSeconds,
+    within_120_seconds: durationSeconds <= 120,
+    target_met: targetMet,
   };
 }
 
@@ -581,6 +712,7 @@ async function runSimulation() {
   }
 
   const actors = await createFixtures();
+  loadCustomerId = actors.customer.id;
   const httpServer = createServer(app);
   server = httpServer;
   httpServer.listen(0, '127.0.0.1');
@@ -610,9 +742,29 @@ async function runSimulation() {
   locationTimer.unref();
 
   const orders = await createOrders(baseUrl, actors.customer, actors.restaurants);
-  await payAndAcceptOrders(baseUrl, orders);
-  await readyOrders(baseUrl, orders);
-  await waitForAssignments(baseUrl, actors);
+  const handledOfferIds = new Set();
+  const batchSize = riderCount * capacityPerRider;
+  for (let offset = 0; offset < orders.length; offset += batchSize) {
+    const batch = orders.slice(offset, offset + batchSize);
+    await payAndAcceptOrders(baseUrl, batch, offset);
+    await readyOrders(baseUrl, batch);
+    const assigned = await waitForAssignments(
+      baseUrl,
+      actors,
+      batch,
+      handledOfferIds,
+    );
+    for (const riderId of await collectCapacityViolationRiders(actors.customer.id)) {
+      observedCapacityViolationRiders.add(riderId);
+    }
+
+    if (assigned !== batch.length) {
+      break;
+    }
+    if (offset + batch.length < orders.length) {
+      await completeAssignedOrders(baseUrl, actors.admin, batch);
+    }
+  }
 
   if (locationUpdateError) {
     throw locationUpdateError;
@@ -620,16 +772,11 @@ async function runSimulation() {
   latestMetrics = await collectMetrics(
     actors.customer.id,
     (Date.now() - startedAt) / 1000,
+    observedCapacityViolationRiders,
   );
   console.log(JSON.stringify({ run_id: runId, ...latestMetrics }, null, 2));
 
-  if (
-    latestMetrics.orders_created !== orderCount
-    || latestMetrics.successful_assignments !== orderCount
-    || latestMetrics.unassigned_orders !== 0
-    || latestMetrics.duplicate_assignments !== 0
-    || latestMetrics.rider_capacity_violations !== 0
-  ) {
+  if (!latestMetrics.target_met) {
     process.exitCode = 1;
   }
 }
@@ -677,6 +824,19 @@ try {
   await runSimulation();
 } catch (error) {
   simulationError = error;
+}
+
+if (simulationError && fixtureDatabasePrepared && loadCustomerId && !latestMetrics) {
+  try {
+    latestMetrics = await collectMetrics(
+      loadCustomerId,
+      (Date.now() - startedAt) / 1000,
+      observedCapacityViolationRiders,
+    );
+    console.log(JSON.stringify({ run_id: runId, ...latestMetrics }, null, 2));
+  } catch (error) {
+    console.error('Dispatch load simulator could not collect partial metrics:', error);
+  }
 }
 
 const cleanupErrors = await cleanup();
