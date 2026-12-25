@@ -4,6 +4,7 @@ import authRouter from './modules/auth/routes.js';
 import orderRouter from './modules/orders/routes.js';
 import paymentWebhookRouter from './modules/payments/routes.js';
 import riderRouter from './modules/riders/routes.js';
+import supportRouter from './modules/support/routes.js';
 import { errorHandler } from './shared/error-handler.js';
 
 export const app = express();
@@ -18,6 +19,7 @@ app.use('/health', healthRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/orders', orderRouter);
 app.use('/api/riders', riderRouter);
+app.use('/api/support', supportRouter);
 
 app.use((_request, response) => {
   response.status(404).json({

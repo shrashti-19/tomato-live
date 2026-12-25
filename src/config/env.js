@@ -10,6 +10,10 @@ function required(name) {
   return value;
 }
 
+function optional(name) {
+  return process.env[name]?.trim() || '';
+}
+
 const port = Number(process.env.PORT ?? 3000);
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -65,6 +69,28 @@ if (
   throw new Error('AVERAGE_TRAVEL_SPEED_KMH must be a number from 1 to 100');
 }
 
+const aiProviderUrl = optional('AI_PROVIDER_URL');
+const aiModel = optional('AI_MODEL');
+if (Boolean(aiProviderUrl) !== Boolean(aiModel)) {
+  throw new Error('AI_PROVIDER_URL and AI_MODEL must be configured together');
+}
+if (aiProviderUrl) {
+  let parsedProviderUrl;
+  try {
+    parsedProviderUrl = new URL(aiProviderUrl);
+  } catch {
+    throw new Error('AI_PROVIDER_URL must be a valid HTTP or HTTPS URL');
+  }
+  if (!['http:', 'https:'].includes(parsedProviderUrl.protocol)) {
+    throw new Error('AI_PROVIDER_URL must be a valid HTTP or HTTPS URL');
+  }
+}
+
+const aiTimeoutMs = Number(process.env.AI_TIMEOUT_MS ?? 5000);
+if (!Number.isInteger(aiTimeoutMs) || aiTimeoutMs < 100 || aiTimeoutMs > 30000) {
+  throw new Error('AI_TIMEOUT_MS must be an integer from 100 to 30000');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port,
@@ -77,4 +103,8 @@ export const env = {
   riderSearchRadiusMeters,
   dispatchOfferTtlSeconds,
   averageTravelSpeedKmh,
+  aiProviderUrl,
+  aiModel,
+  aiApiKey: optional('AI_API_KEY'),
+  aiTimeoutMs,
 };

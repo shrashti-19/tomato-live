@@ -186,11 +186,13 @@ afterEach(async () => {
 
 after(async () => {
   try {
-    trackingHub.closeAllStreams();
+    await trackingHub.close();
     if (server) {
-      await new Promise((resolve, reject) => {
+      const closed = new Promise((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
       });
+      server.closeAllConnections();
+      await closed;
     }
     if (hasTestDatabase) {
       if (hasTestRedis) {
@@ -218,7 +220,6 @@ after(async () => {
     if (hasTestRedis) {
       await backgroundQueue.obliterate({ force: true });
       await backgroundQueue.close();
-      await trackingHub.close();
       await redisConnection.quit();
     } else {
       redisConnection.disconnect();

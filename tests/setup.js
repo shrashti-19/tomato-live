@@ -8,3 +8,6 @@ process.env.QUEUE_NAME = process.env.TEST_QUEUE_NAME || 'tomato-live-test-jobs';
 process.env.DISPATCH_OFFER_TTL_SECONDS = process.env.TEST_DISPATCH_OFFER_TTL_SECONDS || '1';
 process.env.JWT_SECRET = randomBytes(32).toString('hex');
 process.env.PAYMENT_WEBHOOK_SECRET = randomBytes(32).toString('hex');
+process.env.AI_PROVIDER_URL = '';
+process.env.AI_MODEL = '';
+process.env.AI_API_KEY = '';

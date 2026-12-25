@@ -68,7 +68,7 @@ Requirements: Node.js 20.6 or newer, npm, and Docker Desktop with its Linux cont
 
 Stop the local database and Redis containers with `docker compose down`. Their data is kept in a named Docker volume.
 
-Run the authentication, order, payment, rider, and dispatch integration tests against the separate test database and Redis database:
+Run the authentication, order, payment, rider, dispatch, tracking, and support tests against the separate test database and Redis database:
 
 ```powershell
 npm test
@@ -90,6 +90,16 @@ For dispatch, provision each restaurant's `latitude` and `longitude` in its `res
 
 Customers can stream their own order updates with `GET /api/orders/<order-id>/track` and `Authorization: Bearer <customer-jwt>`. The stream sends `order_snapshot`, `order_status`, `rider_location`, and `eta_update` events. The ETA is a straight-line estimate of the assigned rider's travel to the restaurant, not a road-route or customer-delivery estimate. Configure its assumed speed with `AVERAGE_TRAVEL_SPEED_KMH`.
 
-## Phase 1–7 contents
+Ask about an order with `POST /api/support/ask`, using a customer JWT and a JSON body such as:
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue and dispatch worker, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, Redis GEO location tracking through `POST /api/riders/:id/location`, asynchronous READY-order dispatch with persistent rider offers, and SSE order tracking. Live customer tracking uses Redis Pub/Sub; clients should reconnect and read a fresh order snapshot after connection interruptions.
+```json
+{"order_id":"<order-uuid>","question":"Where is my order?"}
+```
+
+Customers can ask only about their own orders; admins use the existing admin authorization. Support retrieves status, assignment, recent status events, latest rider location, and an ETA from the backend before answering. It never treats missing information as a fact. Delay analysis distinguishes a confirmed dispatch condition from a possible contributor and an unknown cause; the system has no configured delivery SLA.
+
+The AI provider is optional. To enable an OpenAI-compatible chat-completions endpoint, configure `AI_PROVIDER_URL`, `AI_MODEL`, and optionally `AI_API_KEY`; `AI_TIMEOUT_MS` controls the request timeout. The provider classifies question intent only. The support service builds the answer from its verified backend facts, so provider-generated status, assignment, ETA, or explanations are never returned. The question text and configured model are sent to the provider; order IDs and retrieved order/rider data stay in the application. If configured, `AI_API_KEY` is sent only as the provider's bearer credential. With no provider or when it is unavailable, a local intent fallback still returns a safe answer from verified data.
+
+## Phase 1–8 contents
+
+The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue and dispatch worker, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, Redis GEO location tracking through `POST /api/riders/:id/location`, asynchronous READY-order dispatch with persistent rider offers, SSE order tracking, and verified-data customer support.
