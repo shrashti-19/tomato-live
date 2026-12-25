@@ -76,6 +76,24 @@ npm test
 
 The test runner reads `TEST_DATABASE_URL` and `TEST_REDIS_URL`; it does not use `DATABASE_URL` or the development Redis database for test records. It applies pending migrations and removes its fixture users, orders, offers, and queue jobs when finished.
 
+## API documentation
+
+When the backend is running, open Swagger UI at
+[http://localhost:3000/docs](http://localhost:3000/docs). The machine-readable
+OpenAPI 3.0.3 document is available at
+[http://localhost:3000/docs/openapi.json](http://localhost:3000/docs/openapi.json).
+Select **Authorize** and enter a JWT returned by `POST /api/auth/login` or the
+enabled `POST /api/eval/actors` hook; Swagger UI sends it as a Bearer token.
+Each operation documents its applicable role and ownership checks.
+
+The tracking endpoint is a long-lived Server-Sent Events response. Swagger
+lists the event formats but its ordinary request runner may wait rather than
+display a live stream; use an SSE-capable client that can set the Bearer
+Authorization header. Swagger also does not calculate payment webhook
+signatures. The `X-Signature` must be HMAC-SHA256 of the timestamp, a dot, and
+the exact raw request body bytes. Never put the webhook signing secret in the
+documentation or a client-side request.
+
 ## Evaluation actors
 
 The contest test hook is `POST /api/eval/actors`. It is disabled unless

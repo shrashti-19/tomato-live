@@ -6,6 +6,7 @@ import paymentWebhookRouter from './modules/payments/routes.js';
 import riderRouter from './modules/riders/routes.js';
 import supportRouter from './modules/support/routes.js';
 import evalActorsRouter from './modules/eval/routes.js';
+import docsRouter from './docs/routes.js';
 import { errorHandler } from './shared/error-handler.js';
 
 export const app = express();
@@ -16,6 +17,7 @@ app.use(
   paymentWebhookRouter,
 );
 app.use(express.json());
+app.use('/docs', docsRouter);
 app.use('/health', healthRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/orders', orderRouter);
