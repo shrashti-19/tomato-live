@@ -88,6 +88,8 @@ The mock provider signs the exact webhook request bytes and sends them to the lo
 
 For dispatch, provision each restaurant's `latitude` and `longitude` in its `restaurants` row. Rider offers expire after 30 seconds by default; configure `DISPATCH_OFFER_TTL_SECONDS` to adjust that operational interval.
 
-## Phase 1–6 contents
+Customers can stream their own order updates with `GET /api/orders/<order-id>/track` and `Authorization: Bearer <customer-jwt>`. The stream sends `order_snapshot`, `order_status`, `rider_location`, and `eta_update` events. The ETA is a straight-line estimate of the assigned rider's travel to the restaurant, not a road-route or customer-delivery estimate. Configure its assumed speed with `AVERAGE_TRAVEL_SPEED_KMH`.
 
-The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue and dispatch worker, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, Redis GEO location tracking through `POST /api/riders/:id/location`, and asynchronous READY-order dispatch with persistent rider offers. Live customer tracking is not implemented yet.
+## Phase 1–7 contents
+
+The project includes application startup, environment configuration, PostgreSQL and Redis connections, a BullMQ queue and dispatch worker, Docker Compose services, health checks, JWT authentication, role authorization, order management, mock payment webhook processing, rider profiles, Redis GEO location tracking through `POST /api/riders/:id/location`, asynchronous READY-order dispatch with persistent rider offers, and SSE order tracking. Live customer tracking uses Redis Pub/Sub; clients should reconnect and read a fresh order snapshot after connection interruptions.

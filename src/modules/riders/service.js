@@ -5,6 +5,7 @@ import {
   findNearbyLocations,
   storeRiderLocation,
 } from './location-store.js';
+import { publishRiderLocation } from '../tracking/events.js';
 import {
   validateLocation,
   validateNearbySearch,
@@ -33,6 +34,12 @@ export async function updateRiderLocation(riderIdValue, actor, body) {
   }
 
   await storeRiderLocation(riderId, longitude, latitude);
+  await publishRiderLocation(
+    riderId,
+    latitude,
+    longitude,
+    rider.last_seen_at,
+  );
 
   return {
     rider_id: riderId,

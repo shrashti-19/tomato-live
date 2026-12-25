@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test, { after, before } from 'node:test';
 import { pool } from '../src/db/pool.js';
+import { redisConnection } from '../src/infrastructure/redis.js';
 import { runMigrations } from '../src/db/run-migrations.js';
 import { env } from '../src/config/env.js';
 import {
@@ -13,6 +14,7 @@ import {
 import { signRawWebhookBody } from '../src/modules/payments/mock-provider.js';
 
 const hasTestDatabase = Boolean(process.env.TEST_DATABASE_URL);
+const hasTestRedis = Boolean(process.env.TEST_REDIS_URL);
 const databaseTestOptions = {
   skip: hasTestDatabase ? false : 'Set TEST_DATABASE_URL to run payment integration tests',
 };
@@ -99,6 +101,11 @@ after(async () => {
       );
     }
   } finally {
+    if (hasTestRedis) {
+      await redisConnection.quit();
+    } else {
+      redisConnection.disconnect();
+    }
     await pool.end();
   }
 });

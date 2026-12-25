@@ -77,6 +77,19 @@ export async function findNearbyLocations(longitude, latitude, radiusMeters) {
   return onlineLocations;
 }
 
+export async function getRiderLocation(riderId) {
+  const result = await redisConnection.geopos(RIDER_GEO_KEY, riderId);
+  const coordinates = result[0];
+  if (!coordinates) {
+    return null;
+  }
+
+  return {
+    longitude: Number(coordinates[0]),
+    latitude: Number(coordinates[1]),
+  };
+}
+
 export async function removeRiderLocation(riderId) {
   const results = await redisConnection
     .pipeline()

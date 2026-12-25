@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorizeRoles } from '../../middleware/authorize-roles.js';
 import { createOrder, getOrder, updateOrderStatus } from './service.js';
+import { openOrderTracking } from '../tracking/stream.js';
 import {
   validateIdempotencyKey,
   validateOrderId,
@@ -28,6 +29,16 @@ router.get(
     const orderId = validateOrderId(request.params.id);
     const order = await getOrder(orderId, request.user);
     response.status(200).json(order);
+  },
+);
+
+router.get(
+  '/:id/track',
+  authenticate,
+  authorizeRoles('customer', 'admin'),
+  async (request, response) => {
+    const orderId = validateOrderId(request.params.id);
+    await openOrderTracking(request, response, orderId);
   },
 );
 

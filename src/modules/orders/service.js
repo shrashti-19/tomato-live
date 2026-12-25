@@ -13,6 +13,7 @@ import {
   createDispatchTask,
   publishPendingDispatchTasks,
 } from '../dispatch/outbox.js';
+import { publishOrderStatus } from '../tracking/events.js';
 
 const legalTransitions = {
   PLACED: ['ACCEPTED'],
@@ -382,7 +383,7 @@ export async function updateOrderStatus(orderId, actor, body) {
            dispatch_status = CASE WHEN $2 = 'READY' THEN 'SEARCHING' ELSE dispatch_status END,
            updated_at = NOW()
        WHERE id = $1
-       RETURNING id, status, total`,
+       RETURNING id, status, total, updated_at`,
       [orderId, status],
     );
     await client.query(
@@ -408,6 +409,7 @@ export async function updateOrderStatus(orderId, actor, body) {
     client.release();
   }
 
+  await publishOrderStatus(orderId, updatedOrder.status, updatedOrder.updated_at);
   if (status === 'READY') {
     await publishPendingDispatchTasks();
   }

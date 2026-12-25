@@ -5,6 +5,7 @@ import { backgroundQueue } from './infrastructure/queue.js';
 import { redisConnection } from './infrastructure/redis.js';
 import { startDispatchOutboxRelay } from './modules/dispatch/outbox.js';
 import { createDispatchWorker } from './modules/dispatch/worker.js';
+import { trackingHub } from './modules/tracking/subscriber.js';
 
 const dispatchWorker = createDispatchWorker();
 const stopDispatchOutboxRelay = startDispatchOutboxRelay();
@@ -21,6 +22,7 @@ server.on('error', (error) => {
 async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down.`);
 
+  trackingHub.closeAllStreams();
   server.close(async (error) => {
     if (error) {
       console.error('HTTP server shutdown failed:', error.message);
@@ -30,6 +32,7 @@ async function shutdown(signal) {
 
     try {
       stopDispatchOutboxRelay();
+      await trackingHub.close();
       await dispatchWorker.close();
       await backgroundQueue.close();
       await redisConnection.quit();

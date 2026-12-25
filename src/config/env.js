@@ -54,6 +54,17 @@ if (
   throw new Error('DISPATCH_OFFER_TTL_SECONDS must be an integer from 1 to 1800');
 }
 
+const averageTravelSpeedKmh = Number(
+  process.env.AVERAGE_TRAVEL_SPEED_KMH ?? 20,
+);
+if (
+  !Number.isFinite(averageTravelSpeedKmh)
+  || averageTravelSpeedKmh < 1
+  || averageTravelSpeedKmh > 100
+) {
+  throw new Error('AVERAGE_TRAVEL_SPEED_KMH must be a number from 1 to 100');
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   port,
@@ -65,4 +76,5 @@ export const env = {
   webhookReplayWindowSeconds,
   riderSearchRadiusMeters,
   dispatchOfferTtlSeconds,
+  averageTravelSpeedKmh,
 };
