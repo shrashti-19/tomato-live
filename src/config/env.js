@@ -99,6 +99,7 @@ export const env = {
   queueName: process.env.QUEUE_NAME?.trim() || 'tomato-live-jobs',
   jwtSecret,
   paymentWebhookSecret: required('PAYMENT_WEBHOOK_SECRET'),
+  evalActorsEnabled: process.env.EVAL_ACTORS_ENABLED?.trim() === 'true',
   webhookReplayWindowSeconds,
   riderSearchRadiusMeters,
   dispatchOfferTtlSeconds,

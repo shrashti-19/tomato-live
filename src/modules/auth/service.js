@@ -7,9 +7,25 @@ import { validateLogin, validateRegistration } from './validation.js';
 
 const passwordRounds = 12;
 
+export function hashPassword(password) {
+  return bcrypt.hash(password, passwordRounds);
+}
+
+export function createAccessToken(user) {
+  return jwt.sign(
+    { role: user.role },
+    env.jwtSecret,
+    {
+      algorithm: 'HS256',
+      expiresIn: '1h',
+      subject: user.id,
+    },
+  );
+}
+
 export async function register(body) {
   const input = validateRegistration(body);
-  const passwordHash = await bcrypt.hash(input.password, passwordRounds);
+  const passwordHash = await hashPassword(input.password);
   const client = await pool.connect();
 
   try {
@@ -61,15 +77,7 @@ export async function login(body) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
   }
 
-  const token = jwt.sign(
-    { role: user.role },
-    env.jwtSecret,
-    {
-      algorithm: 'HS256',
-      expiresIn: '1h',
-      subject: user.id,
-    },
-  );
+  const token = createAccessToken(user);
 
   return {
     token,

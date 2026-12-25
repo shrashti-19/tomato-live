@@ -76,6 +76,48 @@ npm test
 
 The test runner reads `TEST_DATABASE_URL` and `TEST_REDIS_URL`; it does not use `DATABASE_URL` or the development Redis database for test records. It applies pending migrations and removes its fixture users, orders, offers, and queue jobs when finished.
 
+## Evaluation actors
+
+The contest test hook is `POST /api/eval/actors`. It is disabled unless
+`EVAL_ACTORS_ENABLED=true` is explicitly set in the deployment environment.
+Keep it disabled outside a controlled evaluation deployment: each request
+creates database accounts and rider location entries. The endpoint has hard
+limits of 100 riders, 50 restaurants, 350 customers, and 500 total actors per
+request. Rider capacity must be from 1 to 10.
+
+Example request:
+
+```json
+{
+  "riders": 2,
+  "restaurants": 1,
+  "customers": 1,
+  "near": { "lat": 37.7749, "lng": -122.4194 },
+  "rider_capacity": 2
+}
+```
+
+The response keeps the required top-level `riders`, `restaurants`, and
+`customers` arrays. Every actor has an `id` and a short-lived JWT `token`;
+riders also include `capacity`. Each restaurant additionally includes one
+active evaluation menu item:
+
+```json
+{
+  "id": "<restaurant-user-uuid>",
+  "token": "<restaurant-jwt>",
+  "menu_items": [
+    { "id": "<menu-item-uuid>", "name": "Evaluation Meal", "price": 100 }
+  ]
+}
+```
+
+Use the restaurant ID as `restaurant_id` and the menu item's `id` as
+`menu_item_id` in `POST /api/orders`. Generated riders have an available
+profile at the requested capacity and are initialized in Redis GEO at the
+requested `near` coordinates. Actor credentials are not returned; use the
+JWTs in the response for API requests.
+
 ## Dispatch load simulation
 
 The opt-in dispatch simulator runs separately from `npm test`. Create a dedicated load-test database and configure it to use a Redis database index not used by development or integration tests:
