@@ -76,6 +76,28 @@ npm test
 
 The test runner reads `TEST_DATABASE_URL` and `TEST_REDIS_URL`; it does not use `DATABASE_URL` or the development Redis database for test records. It applies pending migrations and removes its fixture users, orders, offers, and queue jobs when finished.
 
+## Dispatch load simulation
+
+The opt-in dispatch simulator runs separately from `npm test`. Create a dedicated load-test database and configure it to use a Redis database index not used by development or integration tests:
+
+```powershell
+docker compose exec postgres createdb -U tomato tomato_live_load
+```
+
+Set `LOAD_TEST_DATABASE_URL` to `tomato_live_load`, `LOAD_TEST_REDIS_URL` to `redis://localhost:6379/2`, and `LOAD_TEST_QUEUE_NAME` in `.env`. Keep the regular `DATABASE_URL`, `TEST_DATABASE_URL`, `REDIS_URL`, and `TEST_REDIS_URL` values distinct. The simulator refuses to run if its database or Redis URL matches either the development or integration-test resource.
+
+Run it with:
+
+```powershell
+npm run simulate:dispatch
+```
+
+The script starts the app and BullMQ worker against those isolated resources. It creates 100 riders and 10 restaurant fixtures, sends rider location updates, and drives 200 orders through the real order, payment-webhook, READY, rider-offer, and offer-acceptance HTTP endpoints. Fixture accounts and restaurant/menu rows are seeded directly because the project has no actor-generation or menu-provisioning API; dispatch and assignment are not simulated or bypassed. Temporary records and the run-specific queue are cleaned up at the end.
+
+The JSON report includes created and dispatched orders, assignments, unassigned orders, duplicate accepted assignments, rider capacity violations, READY-to-assignment latency percentiles, and total duration. Latency samples come from `order_events` READY timestamps and `assigned_at`. The script exits unsuccessfully if any order remains unassigned or if either assignment invariant is violated. It has a three-minute assignment window; results are printed from the measured run, not estimated.
+
+Measured local baseline on 2026-12-25 (single local app process, Docker Compose PostgreSQL 17 and Redis 7): the simulator ran twice, and both runs reported **200/200 orders created and dispatched, 200 assignments, 0 unassigned, 0 duplicate assignments, and 0 rider capacity violations**. The latest run's READY-to-assignment latency was **p50 4343.939 ms, p95 8355.70075 ms, p99 8737.41221 ms**; simulation duration was **13.414 s**. This is a local result, not a production performance guarantee. The full regression suite after Phase 9 passed **59/59 tests**.
+
 No production restaurant or menu records are seeded. Order creation requires a restaurant profile and active menu items to be provisioned in the database. Newly created orders receive a mock pending payment; a restaurant cannot accept an order until a valid payment-success webhook is processed.
 
 To simulate a successful payment for a pending order while the backend is running, use:

@@ -381,6 +381,49 @@ test('valid acceptance assigns exactly one rider to the order', dispatchTestOpti
   assert.equal(order.rows[0].dispatch_status, 'ASSIGNED');
 });
 
+test('concurrent duplicate dispatch jobs create one offer and one assignment', dispatchTestOptions, async () => {
+  const fixture = await createOrder();
+  const riders = await createRider();
+  await updateRiderLocation(riders.rider.id, riders.rider, 37.775, -122.4194);
+  await markOrderReady(fixture);
+
+  const originalJob = await waitFor(async () => {
+    const jobs = await backgroundQueue.getJobs(['waiting', 'delayed']);
+    return jobs.find((job) => job.name === 'dispatch-order') ?? null;
+  }, 'the initial dispatch job');
+  await backgroundQueue.add(
+    'dispatch-order',
+    { taskId: originalJob.data.taskId },
+    { jobId: `duplicate-concurrent-${fixture.order.id}`, removeOnComplete: true },
+  );
+  await startWorker();
+
+  const offer = await waitFor(async () => {
+    const response = await riderOffers(riders.rider);
+    return response.body.offers[0] ?? null;
+  }, 'a single offer after concurrent duplicate jobs');
+  const concurrentAcceptances = await Promise.all([
+    respondToOffer(riders.rider, offer.offer_id),
+    respondToOffer(riders.rider, offer.offer_id),
+  ]);
+
+  assert.deepEqual(
+    concurrentAcceptances.map(({ status }) => status).sort(),
+    [200, 409],
+  );
+  const offers = await pool.query(
+    'SELECT status FROM rider_offers WHERE order_id = $1',
+    [fixture.order.id],
+  );
+  const assignment = await pool.query(
+    'SELECT assigned_rider_id FROM orders WHERE id = $1',
+    [fixture.order.id],
+  );
+  assert.equal(offers.rowCount, 1);
+  assert.deepEqual(offers.rows.map(({ status }) => status), ['ACCEPTED']);
+  assert.equal(assignment.rows[0].assigned_rider_id, riders.rider.id);
+});
+
 test('two riders cannot accept the same order and repeat acceptance is rejected', dispatchTestOptions, async () => {
   const fixture = await createOrder();
   const riders = await createRider();

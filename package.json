@@ -8,6 +8,7 @@
     "dev": "node --watch src/server.js",
     "db:migrate": "node scripts/migrate.js",
     "mock:payment": "node scripts/mock-payment.js",
+    "simulate:dispatch": "node scripts/dispatch-load-simulator.js",
     "test": "node --import ./tests/setup.js --test --test-concurrency=1"
   },
   "repository": {
