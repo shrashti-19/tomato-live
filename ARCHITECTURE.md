@@ -20,53 +20,57 @@ there is no ORM.
 
 ## B. High-level architecture
 
+
 ```mermaid
 flowchart LR
-  Customer[Customer]
-  Restaurant[Restaurant]
-  Rider[Rider]
+    Customer[Customer]
+    Restaurant[Restaurant]
+    Rider[Rider]
 
-  subgraph App[Tomato Live Node.js process]
-    API[Express API]
-    Support[Support orchestration]
-    Tools[Order support tools]
-    SSE[SSE tracking gateway]
-    Relay[Transactional outbox relay]
-    Worker[BullMQ dispatch worker]
-  end
+    subgraph App["Tomato Live Node.js Process"]
+        API["Express API"]
+        Support["Support Orchestration"]
+        Tools["Order Support Tools"]
+        SSE["SSE Tracking Gateway"]
+        Relay["Transactional Outbox Relay"]
+        Worker["BullMQ Dispatch Worker"]
+    end
 
-  PG[(PostgreSQL)]
-  Redis[(Redis)]
-  GEO[Redis GEO and rider heartbeat]
-  Queue[BullMQ queue]
-  PubSub[Redis Pub/Sub]
-  Provider[Optional intent-classification provider]
-  Payment[Mock payment client or provider]
+    PG[(PostgreSQL)]
+    Redis[(Redis)]
+    Queue["BullMQ Queue"]
+    PubSub["Redis Pub/Sub"]
+    Provider["Optional AI Intent Classifier"]
+    Payment["Mock Payment Provider"]
 
-  Customer --> API
-  Restaurant --> API
-  Rider --> API
-  API <--> PG
-  API --> GEO
-  GEO --> Redis
-  API -->|READY outbox row| PG
-  PG --> Relay
-  Relay --> Queue
-  Queue --> Worker
-  Worker --> PG
-  Worker --> GEO
-  PG -->|offers| Rider
-  Rider -->|accept offer| API
-  API -->|location and status events| PubSub
-  PubSub --> SSE
-  SSE --> Customer
-  Payment -->|raw signed webhook| API
-  API -->|payment and event transaction| PG
-  Customer -->|support question| Support
-  Support --> Tools
-  Tools --> PG
-  Tools --> GEO
-  Support -->|intent only| Provider
+    Customer --> API
+    Restaurant --> API
+    Rider --> API
+
+    API <--> PG
+    API --> Redis
+
+    API -->|READY outbox row| PG
+    PG --> Relay
+    Relay --> Queue
+    Queue --> Worker
+    Worker --> PG
+    Worker --> Redis
+
+    Rider -->|Accept offer| API
+
+    API -->|Location and status events| PubSub
+    PubSub --> SSE
+    SSE --> Customer
+
+    Payment -->|Signed webhook| API
+    API -->|Payment transaction| PG
+
+    Customer -->|Support question| Support
+    Support --> Tools
+    Tools --> PG
+    Tools --> Redis
+    Support -->|Intent only| Provider
 ```
 
 The optional provider classifies a support question; it does not supply order
