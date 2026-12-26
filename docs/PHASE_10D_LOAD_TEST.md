@@ -83,3 +83,9 @@ after the measured runs.
   capacity-violating results.
 - 300-order target: **300/300 assigned in 23.031 seconds**, zero unassigned,
   duplicate, or capacity-violating results.
+- Latest full repository test run (2026-12-26): **86 passed, 0 failed**.
+- Latest JavaScript syntax check: **69 files passed**.
+
+The test and syntax results describe repository verification; they are
+separate from the simulator measurements above. Simulator results are local
+observations and do not establish production throughput or availability.

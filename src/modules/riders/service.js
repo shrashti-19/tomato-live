@@ -8,6 +8,10 @@ import {
 import { publishRiderLocation } from '../tracking/events.js';
 import { redispatchNearbyNoRiderOrder } from '../dispatch/redispatch.js';
 import {
+  dispatchErrorCode,
+  logDispatchDiagnostic,
+} from '../../shared/dispatch-diagnostics.js';
+import {
   validateLocation,
   validateNearbySearch,
   validateRiderId,
@@ -34,19 +38,60 @@ export async function updateRiderLocation(riderIdValue, actor, body) {
     throw new AppError(404, 'RIDER_NOT_FOUND', 'Rider profile was not found');
   }
 
-  await storeRiderLocation(riderId, longitude, latitude);
-  const eligibleRiders = await findNearbyRiders(latitude, longitude);
-  await redispatchNearbyNoRiderOrder(
-    riderId,
-    latitude,
-    longitude,
-    eligibleRiders,
-  );
-  await publishRiderLocation(
-    riderId,
-    latitude,
-    longitude,
-    rider.last_seen_at,
+  let eligibleRiders;
+  let redispatchTriggered;
+  let diagnosticStage = 'location_store';
+  try {
+    await storeRiderLocation(riderId, longitude, latitude);
+    diagnosticStage = 'nearby_rider_discovery';
+    eligibleRiders = await findNearbyRiders(latitude, longitude);
+    const currentRiderEligible = eligibleRiders.some(
+      ({ rider_id }) => rider_id === riderId,
+    );
+    logDispatchDiagnostic(
+      'dispatch.redispatch.rider_discovery',
+      {
+        rider_id: riderId,
+        eligible_rider_count: eligibleRiders.length,
+        current_rider_eligible: currentRiderEligible,
+      },
+      { throttleKey: riderId },
+    );
+
+    diagnosticStage = 'redispatch';
+    redispatchTriggered = await redispatchNearbyNoRiderOrder(
+      riderId,
+      latitude,
+      longitude,
+      eligibleRiders,
+    );
+    diagnosticStage = 'tracking_publish';
+    await publishRiderLocation(
+      riderId,
+      latitude,
+      longitude,
+      rider.last_seen_at,
+    );
+  } catch (error) {
+    logDispatchDiagnostic(
+      'dispatch.redispatch.location_update_failed',
+      {
+        rider_id: riderId,
+        stage: diagnosticStage,
+        error_code: dispatchErrorCode(error),
+      },
+      { level: 'error' },
+    );
+    throw error;
+  }
+
+  logDispatchDiagnostic(
+    'dispatch.redispatch.location_update_completed',
+    {
+      rider_id: riderId,
+      redispatch_triggered: redispatchTriggered,
+    },
+    { throttleKey: riderId },
   );
 
   return {

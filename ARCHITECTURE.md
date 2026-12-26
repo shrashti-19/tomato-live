@@ -98,7 +98,7 @@ major release.
 
 ## D. Database design
 
-Migrations `001`–`006` are the schema source of truth. SQL types and
+Migrations `001`–`007` are the schema source of truth. SQL types and
 constraints below reflect those migrations.
 
 | Table | Important columns and relationships |
@@ -533,7 +533,8 @@ Runtime variables validated by `src/config/env.js`:
 `LOAD_TEST_REDIS_URL`, and `LOAD_TEST_QUEUE_NAME`. The simulator additionally
 accepts `LOAD_TEST_RIDERS`, `LOAD_TEST_ORDERS`, and
 `LOAD_TEST_TIMEOUT_SECONDS`; command-line options are also available. Keep
-development, test, and load-test PostgreSQL/Redis resources isolated.
+development, test, and load-test PostgreSQL/Redis resources isolated. The
+`.env.example` values are local placeholders, not production credentials.
 
 ### Migrations, tests, and API docs
 
@@ -546,8 +547,8 @@ docker compose exec postgres createdb -U tomato tomato_live_test
 npm test
 ```
 
-The latest recorded complete suite result is **75 passed, 0 failed** after
-Phase 10D. Rerun `npm test` against the current checkout to verify locally.
+Latest verification recorded on **2026-12-26**: **86 tests passed, 0 failed**;
+syntax checks passed for **69 JavaScript files**.
 
 Swagger UI is at `/docs`; its OpenAPI 3.0.3 JSON is at
 `/docs/openapi.json`. The `Authorize` control accepts a bearer JWT. Swagger

@@ -3,6 +3,10 @@ import { env } from '../../config/env.js';
 import { redisConnection } from '../../infrastructure/redis.js';
 import { riderOnlineKey } from '../riders/location-store.js';
 import { createDispatchTask, publishPendingDispatchTasks } from './outbox.js';
+import {
+  dispatchErrorCode,
+  logDispatchDiagnostic,
+} from '../../shared/dispatch-diagnostics.js';
 
 const earthRadiusMeters = 6372797.560856;
 const maxCandidateOrdersPerPing = 100;
@@ -147,8 +151,22 @@ async function redispatchCandidate(orderId, riderId, latitude, longitude, radius
     const order = orderResult.rows[0];
     if (!order) {
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.redispatch.order_skipped', {
+        order_id: orderId,
+        rider_id: riderId,
+        order_locked: false,
+        order_recheck_passed: false,
+        reason: 'candidate_recheck_no_match',
+        recheck: 'ready_no_riders_unassigned_no_offer_within_radius',
+      }, { throttleKey: `${orderId}:candidate_recheck_no_match` });
       return false;
     }
+    logDispatchDiagnostic('dispatch.redispatch.order_locked', {
+      order_id: orderId,
+      rider_id: riderId,
+      order_locked: true,
+      order_recheck_passed: true,
+    }, { throttleKey: orderId });
 
     const riderResult = await client.query(
       `SELECT capacity, availability_status
@@ -159,8 +177,22 @@ async function redispatchCandidate(orderId, riderId, latitude, longitude, radius
     );
     const rider = riderResult.rows[0];
     const online = await redisConnection.exists(riderOnlineKey(riderId));
-    if (!rider || rider.availability_status !== 'AVAILABLE' || online !== 1) {
+    let skipReason = null;
+    if (!rider) {
+      skipReason = 'rider_profile_missing';
+    } else if (rider.availability_status !== 'AVAILABLE') {
+      skipReason = 'rider_unavailable';
+    } else if (online !== 1) {
+      skipReason = 'rider_offline';
+    }
+    if (skipReason) {
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.redispatch.order_skipped', {
+        order_id: orderId,
+        rider_id: riderId,
+        order_locked: true,
+        reason: skipReason,
+      }, { throttleKey: `${orderId}:${skipReason}` });
       return false;
     }
 
@@ -173,6 +205,12 @@ async function redispatchCandidate(orderId, riderId, latitude, longitude, radius
     );
     if (activeOrders.rows[0].count >= rider.capacity) {
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.redispatch.order_skipped', {
+        order_id: orderId,
+        rider_id: riderId,
+        order_locked: true,
+        reason: 'rider_at_capacity',
+      }, { throttleKey: `${orderId}:rider_at_capacity` });
       return false;
     }
 
@@ -182,8 +220,15 @@ async function redispatchCandidate(orderId, riderId, latitude, longitude, radius
        WHERE id = $1`,
       [orderId],
     );
-    await createDispatchTask(client, orderId, 'DISPATCH_ORDER');
+    const taskId = await createDispatchTask(client, orderId, 'DISPATCH_ORDER');
     await client.query('COMMIT');
+    logDispatchDiagnostic('dispatch.redispatch.transaction_committed', {
+      order_id: orderId,
+      rider_id: riderId,
+      dispatch_status: 'SEARCHING',
+      outbox_task_created: Boolean(taskId),
+      outbox_task_id: taskId,
+    });
     return true;
   } catch (error) {
     await rollbackTransaction(client, error);
@@ -200,25 +245,65 @@ export async function redispatchNearbyNoRiderOrder(
 ) {
   const eligibleRider = eligibleRiders.find(({ rider_id }) => rider_id === riderId);
   if (!eligibleRider) {
+    logDispatchDiagnostic(
+      'dispatch.redispatch.skipped',
+      { rider_id: riderId, reason: 'rider_not_eligible' },
+      { throttleKey: riderId },
+    );
     return false;
   }
 
   const radiusMeters = env.riderSearchRadiusMeters;
-  const candidateOrderIds = await findCandidateOrders(
-    riderId,
-    latitude,
-    longitude,
-    radiusMeters,
-  );
-
-  for (const orderId of candidateOrderIds) {
-    const redispatched = await redispatchCandidate(
-      orderId,
+  let candidateOrderIds;
+  try {
+    candidateOrderIds = await findCandidateOrders(
       riderId,
       latitude,
       longitude,
       radiusMeters,
     );
+  } catch (error) {
+    logDispatchDiagnostic(
+      'dispatch.redispatch.candidate_search_failed',
+      {
+        rider_id: riderId,
+        error_code: dispatchErrorCode(error),
+      },
+      { level: 'error' },
+    );
+    throw error;
+  }
+  logDispatchDiagnostic(
+    'dispatch.redispatch.candidate_search',
+    {
+      rider_id: riderId,
+      candidate_order_count: candidateOrderIds.length,
+    },
+    { throttleKey: riderId },
+  );
+
+  for (const orderId of candidateOrderIds) {
+    let redispatched;
+    try {
+      redispatched = await redispatchCandidate(
+        orderId,
+        riderId,
+        latitude,
+        longitude,
+        radiusMeters,
+      );
+    } catch (error) {
+      logDispatchDiagnostic(
+        'dispatch.redispatch.transaction_failed',
+        {
+          order_id: orderId,
+          rider_id: riderId,
+          error_code: dispatchErrorCode(error),
+        },
+        { level: 'error' },
+      );
+      throw error;
+    }
     if (redispatched) {
       await publishPendingDispatchTasks();
       return true;

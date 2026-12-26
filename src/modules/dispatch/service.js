@@ -10,6 +10,10 @@ import {
   createDispatchTask,
   publishPendingDispatchTasks,
 } from './outbox.js';
+import {
+  dispatchErrorCode,
+  logDispatchDiagnostic,
+} from '../../shared/dispatch-diagnostics.js';
 
 async function beginTransaction() {
   const client = await pool.connect();
@@ -46,10 +50,47 @@ async function deleteTask(client, taskId) {
 }
 
 async function processDispatchOrder(taskId) {
-  const task = await readTask(taskId);
+  let task;
+  try {
+    task = await readTask(taskId);
+  } catch (error) {
+    logDispatchDiagnostic(
+      'dispatch.worker.job_failed',
+      {
+        task_id: taskId,
+        job_name: 'dispatch-order',
+        error_code: dispatchErrorCode(error),
+      },
+      { level: 'error' },
+    );
+    throw error;
+  }
   if (!task) {
+    logDispatchDiagnostic('dispatch.worker.order_skipped', {
+      task_id: taskId,
+      reason: 'outbox_task_not_found',
+    });
     return;
   }
+
+  try {
+    await processDispatchOrderTask(taskId, task);
+  } catch (error) {
+    logDispatchDiagnostic(
+      'dispatch.worker.job_failed',
+      {
+        task_id: taskId,
+        order_id: task.order_id,
+        job_name: 'dispatch-order',
+        error_code: dispatchErrorCode(error),
+      },
+      { level: 'error' },
+    );
+    throw error;
+  }
+}
+
+async function processDispatchOrderTask(taskId, task) {
   if (task.task_type !== 'DISPATCH_ORDER') {
     throw new Error(`Dispatch task ${taskId} has an unexpected type`);
   }
@@ -64,6 +105,11 @@ async function processDispatchOrder(taskId) {
   );
   const orderSnapshot = orderResult.rows[0];
   if (!orderSnapshot) {
+    logDispatchDiagnostic('dispatch.worker.order_skipped', {
+      task_id: taskId,
+      order_id: task.order_id,
+      reason: 'order_not_found',
+    });
     return;
   }
   if (
@@ -98,12 +144,26 @@ async function processDispatchOrder(taskId) {
     const lockedOrder = lockedOrderResult.rows[0];
     if (!lockedTaskResult.rows[0] || !lockedOrder) {
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.worker.order_skipped', {
+        task_id: taskId,
+        order_id: task.order_id,
+        reason: !lockedTaskResult.rows[0]
+          ? 'outbox_task_not_found_after_lock'
+          : 'order_not_found_after_lock',
+      });
       return;
     }
 
     if (lockedOrder.status !== 'READY' || lockedOrder.assigned_rider_id) {
       await deleteTask(client, taskId);
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.worker.order_skipped', {
+        task_id: taskId,
+        order_id: task.order_id,
+        reason: lockedOrder.status !== 'READY'
+          ? 'order_not_ready'
+          : 'order_already_assigned',
+      });
       return;
     }
 
@@ -120,6 +180,11 @@ async function processDispatchOrder(taskId) {
       );
       await deleteTask(client, taskId);
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.worker.order_skipped', {
+        task_id: taskId,
+        order_id: task.order_id,
+        reason: 'pending_offer_exists',
+      });
       return;
     }
 
@@ -137,6 +202,12 @@ async function processDispatchOrder(taskId) {
       );
       await deleteTask(client, taskId);
       await client.query('COMMIT');
+      logDispatchDiagnostic('dispatch.worker.order_outcome', {
+        task_id: taskId,
+        order_id: task.order_id,
+        outcome: 'no_riders',
+        reason: 'no_eligible_untried_rider',
+      });
       return;
     }
 
@@ -160,6 +231,13 @@ async function processDispatchOrder(taskId) {
     );
     await deleteTask(client, taskId);
     await client.query('COMMIT');
+    logDispatchDiagnostic('dispatch.worker.order_outcome', {
+      task_id: taskId,
+      order_id: task.order_id,
+      rider_id: nextRider.rider_id,
+      offer_id: offer.id,
+      outcome: 'offer_created',
+    });
   } catch (error) {
     await rollbackTransaction(client, error);
   } finally {
@@ -170,10 +248,47 @@ async function processDispatchOrder(taskId) {
 }
 
 async function processOfferExpiry(taskId) {
-  const task = await readTask(taskId);
+  let task;
+  try {
+    task = await readTask(taskId);
+  } catch (error) {
+    logDispatchDiagnostic(
+      'dispatch.worker.job_failed',
+      {
+        task_id: taskId,
+        job_name: 'expire-offer',
+        error_code: dispatchErrorCode(error),
+      },
+      { level: 'error' },
+    );
+    throw error;
+  }
   if (!task) {
+    logDispatchDiagnostic('dispatch.worker.order_skipped', {
+      task_id: taskId,
+      reason: 'outbox_task_not_found',
+    });
     return;
   }
+
+  try {
+    await processOfferExpiryTask(taskId, task);
+  } catch (error) {
+    logDispatchDiagnostic(
+      'dispatch.worker.job_failed',
+      {
+        task_id: taskId,
+        order_id: task.order_id,
+        job_name: 'expire-offer',
+        error_code: dispatchErrorCode(error),
+      },
+      { level: 'error' },
+    );
+    throw error;
+  }
+}
+
+async function processOfferExpiryTask(taskId, task) {
   if (task.task_type !== 'EXPIRE_OFFER' || !task.source_offer_id) {
     throw new Error(`Expiry task ${taskId} has an unexpected type`);
   }
@@ -255,7 +370,13 @@ async function processOfferExpiry(taskId) {
 
 export async function processDispatchJob(job) {
   if (!job || typeof job.data?.taskId !== 'string') {
-    throw new Error('Dispatch job is missing its task ID');
+    const error = new Error('Dispatch job is missing its task ID');
+    logDispatchDiagnostic(
+      'dispatch.worker.job_failed',
+      { job_name: 'invalid', error_code: 'INVALID_TASK_ID' },
+      { level: 'error' },
+    );
+    throw error;
   }
 
   if (job.name === 'dispatch-order') {
@@ -267,7 +388,17 @@ export async function processDispatchJob(job) {
     return;
   }
 
-  throw new Error(`Unsupported dispatch job type: ${job.name}`);
+  const error = new Error(`Unsupported dispatch job type: ${job.name}`);
+  logDispatchDiagnostic(
+    'dispatch.worker.job_failed',
+    {
+      task_id: job.data.taskId,
+      job_name: 'unsupported',
+      error_code: 'UNSUPPORTED_JOB_TYPE',
+    },
+    { level: 'error' },
+  );
+  throw error;
 }
 
 export async function acceptRiderOffer(riderId, offerId, actor) {
@@ -432,6 +563,14 @@ async function respondToOffer(riderId, offerId, actor, responseStatus) {
   }
   if (failure) {
     throw failure;
+  }
+
+  if (accepted) {
+    logDispatchDiagnostic('dispatch.assignment.completed', {
+      order_id: orderId,
+      rider_id: riderId,
+      offer_id: offerId,
+    });
   }
 
   return { offer_id: offerId, order_id: orderId, status: accepted ? 'ACCEPTED' : 'REJECTED' };

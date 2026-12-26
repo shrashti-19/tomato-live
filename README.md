@@ -1,9 +1,14 @@
 # Tomato Live
 
-Tomato Live is a production-oriented backend prototype for food-order
-management, asynchronous rider dispatch, and customer tracking. It is built
-for the AccioJob India AI Contest Round 2; deployment and production readiness
-must be verified separately.
+Tomato Live is a backend prototype for food-order management, asynchronous
+rider dispatch, and customer tracking, built for the AccioJob India AI Contest
+Round 2.
+
+The contest problem targets dispatching 50,000 orders a day in one city:
+dispatch the nearest eligible rider when food is ready, enforce assignment
+and capacity guarantees, and provide live tracking. That is the problem
+target, not a claim that the local simulator has validated production-scale
+throughput. Deployment and production readiness must be verified separately.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the system design, schema, request
 flows, operational trade-offs, and detailed limitations.
@@ -36,6 +41,22 @@ Node.js `>=20.6`, Express 5, PostgreSQL 17, Redis 7, BullMQ 6, JWT, bcrypt,
 Redis GEO, native Server-Sent Events, OpenAPI 3.0.3, and Swagger UI. The
 application uses PostgreSQL migrations and parameterized SQL directly; it
 does not use an ORM.
+
+## Architecture
+
+The Express API, BullMQ worker, transactional-outbox relay, and tracking
+subscriber run in one Node.js application process. PostgreSQL is the durable
+source of truth; Redis backs the queue, rider GEO/online state, and transient
+tracking events.
+
+```text
+READY order → PostgreSQL transaction + outbox → relay → BullMQ worker → rider offer
+Rider ping → Redis GEO + 60-second heartbeat → nearby rider/order recovery
+Order and location events → Redis Pub/Sub → authenticated SSE customer stream
+```
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the data model, concurrency
+controls, state machine, request flows, and limitations.
 
 ## Quick start (Windows PowerShell)
 
@@ -85,26 +106,52 @@ Expected when PostgreSQL and Redis are available:
 
 ### Environment configuration
 
-Start with [.env.example](./.env.example). App-required values are
-`DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, and `PAYMENT_WEBHOOK_SECRET`.
-Important optional runtime settings include:
+Start with [.env.example](./.env.example). Values such as
+`replace_with_local_password` are placeholders; replace them with local,
+isolated settings. Do not commit `.env`, real credentials, or production
+connection strings.
 
-| Variable | Purpose | Default |
-|---|---|---:|
-| `PORT` | HTTP port | `3000` |
-| `QUEUE_NAME` | BullMQ queue name | `tomato-live-jobs` |
-| `EVAL_ACTORS_ENABLED` | Enables `POST /api/eval/actors` only when `true` | `false` |
-| `WEBHOOK_REPLAY_WINDOW_SECONDS` | Accepted webhook timestamp window | `300` |
-| `RIDER_SEARCH_RADIUS_METERS` | Nearby rider search radius | `5000` |
-| `DISPATCH_OFFER_TTL_SECONDS` | Rider offer lifetime | `30` |
-| `AVERAGE_TRAVEL_SPEED_KMH` | Straight-line ETA speed assumption | `20` |
-| `AI_PROVIDER_URL`, `AI_MODEL` | Optional intent-classification provider; configure both | unset |
-| `AI_API_KEY` | Optional provider bearer credential | unset |
-| `AI_TIMEOUT_MS` | AI classification timeout | `5000` |
+#### Application runtime
 
-The example also lists isolated test/load-test connection strings and Docker
-PostgreSQL settings. Do not commit `.env` or use development resources for
-tests or load simulations.
+| Variable | Required | Purpose and default |
+|---|---|---|
+| `NODE_ENV` | No | Runtime label; defaults to `development`. |
+| `PORT` | No | HTTP listen port; defaults to `3000`, valid range `1..65535`. |
+| `DATABASE_URL` | Yes | PostgreSQL connection string for the app and migration command. |
+| `REDIS_URL` | Yes | Redis connection string. |
+| `QUEUE_NAME` | No | BullMQ queue; defaults to `tomato-live-jobs`. |
+| `JWT_SECRET` | Yes | JWT signing key; must be at least 32 bytes. |
+| `PAYMENT_WEBHOOK_SECRET` | Yes | HMAC signing key for payment webhook verification. |
+| `EVAL_ACTORS_ENABLED` | No | Enables `POST /api/eval/actors` only when exactly `true`; otherwise disabled. |
+| `WEBHOOK_REPLAY_WINDOW_SECONDS` | No | Webhook timestamp window; defaults to `300`, valid range `1..86400`. |
+| `RIDER_SEARCH_RADIUS_METERS` | No | Rider search radius; defaults to `5000`, valid range `1..100000`. |
+| `DISPATCH_OFFER_TTL_SECONDS` | No | Offer lifetime; defaults to `30`, valid range `1..1800`. |
+| `AVERAGE_TRAVEL_SPEED_KMH` | No | Straight-line ETA speed assumption; defaults to `20`, valid range `1..100`. |
+| `AI_PROVIDER_URL` | No | Optional intent-classification provider URL; configure with `AI_MODEL`. |
+| `AI_MODEL` | No | Optional provider model; configure with `AI_PROVIDER_URL`. |
+| `AI_API_KEY` | No | Optional bearer credential for the configured AI provider. |
+| `AI_TIMEOUT_MS` | No | Provider request timeout; defaults to `5000`, valid range `100..30000`. |
+
+#### Docker Compose, integration tests, and simulator
+
+| Variable | Used by | Purpose and default |
+|---|---|---|
+| `POSTGRES_DB` | Docker Compose | Initial database; defaults to `tomato_live`. |
+| `POSTGRES_USER` | Docker Compose | Database user; defaults to `tomato`. |
+| `POSTGRES_PASSWORD` | Docker Compose | Required local PostgreSQL password; set a private local value. |
+| `TEST_DATABASE_URL` | Tests | Isolated integration-test PostgreSQL connection string. |
+| `TEST_REDIS_URL` | Tests | Isolated test Redis connection string; the example uses database 1. |
+| `TEST_QUEUE_NAME` | Tests | Test BullMQ queue; defaults to `tomato-live-test-jobs`. |
+| `TEST_DISPATCH_OFFER_TTL_SECONDS` | Tests | Test-only offer lifetime override; defaults to `1`. |
+| `LOAD_TEST_DATABASE_URL` | Simulator | Isolated PostgreSQL connection string; database name must contain `load`. |
+| `LOAD_TEST_REDIS_URL` | Simulator | Isolated, non-default Redis database connection string. |
+| `LOAD_TEST_QUEUE_NAME` | Simulator | Queue-name base; defaults to `tomato-live-load`. |
+| `LOAD_TEST_RIDERS` | Simulator | Rider count; defaults to `100` (CLI option also available). |
+| `LOAD_TEST_ORDERS` | Simulator | Order count; defaults to `200` (CLI option also available). |
+| `LOAD_TEST_TIMEOUT_SECONDS` | Simulator | Timeout; defaults to `180` (CLI option also available). |
+
+Tests and simulator runs must use resources separate from development. The
+simulator validates resource separation and scopes cleanup to its run.
 
 ## Migrations and tests
 
@@ -122,9 +169,8 @@ migrations and cleans up its fixtures:
 npm test
 ```
 
-Full suite verified after the documentation changes: **75 passed, 0 failed**.
-The same verification pass checked syntax for **65 JavaScript files** and
-reported `git diff --check` clean.
+Latest verification recorded on **2026-12-26**: the full suite passed
+**86/86 tests**, and JavaScript syntax checks passed for **69 files**.
 
 ## API overview
 
@@ -286,6 +332,17 @@ send the order ID or retrieved order/rider facts to the provider. Delay
 reasons may be confirmed operational conditions, possible contributors, or
 unknown; no delivery SLA is configured.
 
+## Deployment
+
+No live deployment URL or production availability has been independently
+verified. To deploy, provision PostgreSQL and Redis, configure the required
+application environment variables with platform-managed secrets, run
+`npm run db:migrate` against the target database, and start the application
+with `npm start`. Configure the platform's HTTP port through `PORT` and use
+`GET /health` as the health check. The application process starts the API,
+dispatch worker, and outbox relay together. Hosting-platform-specific setup
+and availability must be confirmed in that platform.
+
 ## AI usage log
 
 - **Development:** An AI coding assistant (Copilot SDK in VS Code) was used
@@ -326,7 +383,5 @@ operationally. Admin account creation is not public. The mock provider is not
 a real payment integration. Load-test measurements are local and do not
 establish production guarantees.
 
-The repository does not establish a verified live deployment URL or
-production availability:
-
-**Deployment URL:** _Add the verified deployment URL here after deployment._
+**Live URL:** Not verified. Add a URL only after confirming the deployed
+service and required flows from an independent/incognito session.

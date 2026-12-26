@@ -9,9 +9,6 @@ export function createDispatchWorker(processJob = processDispatchJob) {
     concurrency: 5,
   });
 
-  worker.on('failed', (job, error) => {
-    console.error(`Dispatch job failed (${job?.name ?? 'unknown'}):`, error.message);
-  });
   worker.on('error', (error) => {
     console.error(`Dispatch worker connection error (${error.code ?? error.name})`);
   });

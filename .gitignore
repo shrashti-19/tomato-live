@@ -6,3 +6,5 @@ npm-debug.log*
 coverage/
 dist/
 .DS_Store
+*.log
+Thumbs.db
